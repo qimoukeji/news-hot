@@ -50,7 +50,7 @@ for (const definition of definitions) test(`${definition.monitorId}: manual even
   assert.equal((await listEvents({ visibility: "unpublished" })).events[0]!.id, event.id);
   let snapshot = await publicV2Snapshot();
   assert.deepEqual(snapshot.events, []); assert.deepEqual(snapshot.resetTime, null); assert.equal(snapshot.statistics.resetsLast30Days, 0);
-  assert.equal((await sql`SELECT 1 FROM monitor_webhook_notifications`).length, 0);
+  assert.equal((await sql`SELECT 1 FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).length, 0);
   const [audit] = await sql`SELECT actor,action,subject,reason,before,after FROM audit_log`;
   assert.equal(audit!.actor, "manual-admin"); assert.equal(audit!.action, definition.names.auditActionPrefix + ".create");
   assert.equal(audit!.reason, "创建事件"); assert.equal(audit!.before, null); assert.equal(audit!.after.id, event.id);
@@ -102,7 +102,7 @@ test("manual event POST requires an administrator and CSRF and creates no action
       const invalid = await app.inject({ method: "POST", url, payload: { ...payload, status: "completed" }, headers: { "x-csrf-token": "dev" } });
       assert.equal(invalid.statusCode, 400, invalid.body);
     }
-    assert.equal((await sql`SELECT 1 FROM monitor_webhook_notifications`).length, 0);
+    assert.equal((await sql`SELECT 1 FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).length, 0);
     assert.equal((await sql`SELECT 1 FROM audit_log WHERE actor='dev:Manual event creator'`).length, 3);
   } finally { await app.close(); }
 });

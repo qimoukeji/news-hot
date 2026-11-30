@@ -12,7 +12,7 @@ import { loadActionInput, sourcePost, writePostActions } from "../backend/action
 import { processPublicV2Pending } from "../backend/public-v2-generate.ts";
 import { processEventOverviews } from "../backend/event-overview.ts";
 import { properName, publicV2Snapshot } from "../backend/public-v2.ts";
-import { initializeWebhookBaselines } from "../backend/webhook-events.ts";
+import { initializeAlertBaselines } from "../backend/alert-events.ts";
 import { enqueuePublicV2 } from "../backend/public-v2-work.ts";
 import { editorialKey } from "../backend/event-editorial.ts";
 import { updateMonitorEvent } from "../backend/admin.ts";
@@ -45,7 +45,7 @@ installModules([createMonitorServer(codex)]);
 beforeEach(async () => {
   await sql`DELETE FROM monitor_event_actions`; await sql`DELETE FROM monitor_event_records`; await sql`DELETE FROM monitor_source_posts`;
   await sql`DELETE FROM monitor_state`; await sql`DELETE FROM receipts`; await sql`DELETE FROM budgets`;
-  await sql`DELETE FROM monitor_webhook_deliveries`; await sql`DELETE FROM monitor_webhook_notifications`; await sql`DELETE FROM monitor_webhook_subscriptions`;
+
   inputs.length = 0; beforeReply = null; invalid = false; config.modelCallsEnabled = true;
 });
 after(async () => { installModules([]); await model.close(); await closeDb(); });
@@ -129,13 +129,13 @@ test("operational output fails closed without repeated purchases; disabled model
 }));
 
 test("overview-only refresh preserves notification count and revision", async () => inMonitor(codex, async () => {
-  await seed(); await initializeWebhookBaselines([codex], Date.parse("2026-11-01T00:00:00Z"));
+  await seed(); await initializeAlertBaselines([codex], Date.parse("2026-11-01T00:00:00Z"));
   await complete();
-  const [before] = await sql`SELECT value FROM monitor_state WHERE monitor_id='codex' AND key='webhook:event:event'`;
+  const [before] = await sql`SELECT value FROM monitor_state WHERE monitor_id='codex' AND key='reset-alert:event:event'`;
   await processEventOverviews();
-  const [after] = await sql`SELECT value FROM monitor_state WHERE monitor_id='codex' AND key='webhook:event:event'`;
+  const [after] = await sql`SELECT value FROM monitor_state WHERE monitor_id='codex' AND key='reset-alert:event:event'`;
   assert.equal(after!.value.revision, before!.value.revision);
-  assert.equal((await sql`SELECT id FROM monitor_webhook_notifications`).length, 0);
+  assert.equal((await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).length, 0);
   assert.notEqual(after!.value.fingerprint, before!.value.fingerprint);
 }));
 

@@ -81,10 +81,11 @@ function plan(candidate, previous, applied, currentSha) {
   const appliedNames = Array.from(new Set(applied)).sort();
   const pending = candidate.migrations.filter(row => !appliedNames.includes(row.name));
   const needsBusinessTimeUpgrade = pending.some(row => row.path === 'modules/reset-monitor/migrations/0152_monitor_actions_drop_scalar_time.sql');
+  const needsAlertCutover = pending.some(row => /^modules\/reset-monitor\/migrations\/016[234]_reset_alert_drop_webhook_/.test(row.path));
   if (needsBusinessTimeUpgrade) {
     assert(candidate.migrations.some(row => row.path === 'modules/reset-monitor/migrations/0146_monitor_actions_business_time.sql'), 'Business time upgrade requires the 0146 cutoff migration');
   }
-  const state = { sha: candidate.sha, currentSha, manifestHash: hash(JSON.stringify(candidate)), applied: appliedNames, pending, needsBusinessTimeUpgrade };
+  const state = { sha: candidate.sha, currentSha, manifestHash: hash(JSON.stringify(candidate)), applied: appliedNames, pending, needsBusinessTimeUpgrade, needsAlertCutover };
   return Object.assign(state, { approvalDigest: hash(JSON.stringify(state)), needsMigration: pending.length > 0 });
 }
 module.exports = { hash, migrations, imageConfigId, create, validate, verify, plan };

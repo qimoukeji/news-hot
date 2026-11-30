@@ -9,10 +9,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import postgres from "postgres";
+import { PgBoss } from "pg-boss";
 import { runMigrations } from "../../../scripts/migrate.ts";
 import { loadLegacyTimeInput } from "../scripts/time-cutover.ts";
 import { inventoryScopeCutover } from "../scripts/scope-cutover.ts";
-import { legacyScopeBaselineKey } from "../backend/webhook-events.ts";
+import { legacyScopeBaselineKey } from "../backend/alert-events.ts";
 import { closeDb } from "@aihot/backend/db";
 import { backendDefinition as codex } from "../../codex-reset/backend-definition.ts";
 import { editorialPromptVersion, editorialRecordVersion } from "../backend/event-editorial.ts";
@@ -21,8 +22,9 @@ import { convertLegacyInput, loadScalarUpgradeInput, restoreUpgradeSets, seriali
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dumpCommand = process.env.PG_DUMP ?? "pg_dump";
 const restoreCommand = process.env.PG_RESTORE ?? "pg_restore";
+const beforeAlertCutover = "0159_monitor_webhook_subscriptions_drop_supported_platforms_check.sql";
 
-test("a scalar database upgrades through backup, preview, resumable apply and guarded JSONB cleanup", { timeout: 240000 }, async context => {
+test("a scalar database upgrades through time conversion and the backed-up alert cutover", { timeout: 240000 }, async context => {
   for (const command of [dumpCommand, restoreCommand]) {
     const version = spawnSync(command, ["--version"], { encoding: "utf8" });
     if (version.error) { context.skip("pg_dump and pg_restore are required for the database backup/restore exercise"); return; }
@@ -35,7 +37,7 @@ test("a scalar database upgrades through backup, preview, resumable apply and gu
   let db: postgres.Sql | undefined, restored: postgres.Sql | undefined;
   const directory = mkdtempSync(path.join(tmpdir(), "business-time-upgrade-"));
   const commandPaths = [dumpCommand, restoreCommand].filter(command => path.isAbsolute(command)).map(command => path.dirname(command));
-  const env = { ...process.env, PATH: [...commandPaths, process.env.PATH ?? ""].join(path.delimiter), DATABASE_URL: urlOf(databaseName), MODEL_CALLS_ENABLED: "false", COLLECT_ENABLED: "false", WEBHOOK_PUSH_ENABLED: "false", INDEXNOW_SUBMIT_ENABLED: "false", PGPASSWORD: "" };
+  const env = { ...process.env, PATH: [...commandPaths, process.env.PATH ?? ""].join(path.delimiter), DATABASE_URL: urlOf(databaseName), MODEL_CALLS_ENABLED: "false", COLLECT_ENABLED: "false", RESEND_PUSH_ENABLED: "false", TELEGRAM_PUSH_ENABLED: "false", INDEXNOW_SUBMIT_ENABLED: "false", PGPASSWORD: "" };
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, ["modules/reset-monitor/scripts/migrate-business-time.ts", ...args],
     // Apply performs a complete backup restore. Allow for contention with other database test files.
     { cwd: root, env, encoding: "utf8", windowsHide: true, timeout: 90_000 });
@@ -131,7 +133,7 @@ test("a scalar database upgrades through backup, preview, resumable apply and gu
     assert.equal((await db`SELECT value->>'version' AS version FROM monitor_state WHERE monitor_id=${codex.monitorId} AND key='public_v2:translation:action:legacy-date'`)[0].version, upgradeHash(after.actions.find(action => action.id === "legacy-date")));
     assert.equal((await db`SELECT value->>'revision' AS revision FROM monitor_state WHERE monitor_id=${codex.monitorId} AND key='webhook:event:legacy-date'`)[0].revision, "7");
     assert.equal((await db`SELECT value->>'complete' AS complete FROM monitor_state WHERE monitor_id=${codex.monitorId} AND key=${timeUpgradeKey}`)[0].complete, "true");
-    await runMigrations(db, root);
+    await runMigrations(db, root, { through: beforeAlertCutover });
     // New application processes use fresh connections after the type switch; a cached scalar
     // SELECT cannot be reused with a JSONB result column on the same PostgreSQL connection.
     await db.end();
@@ -148,6 +150,38 @@ test("a scalar database upgrades through backup, preview, resumable apply and gu
     assert.equal((await db`SELECT count(*)::int AS count FROM monitor_webhook_notifications`)[0].count, 4);
     await assert.rejects(db`UPDATE monitor_event_actions SET time='"old scalar"' WHERE id='legacy-date'`, /monitor_actions_business_time_check/);
     await assert.rejects(db`UPDATE monitor_event_actions SET time=NULL WHERE id='inferred-manual'`, /monitor_actions_structured_sources_check/);
+    assert.equal(await runMigrations(db, root, { through: beforeAlertCutover }), 0);
+
+    const alertCli = (...args: string[]) => promisify(execFile)(process.execPath, ["modules/reset-monitor/scripts/alert-cutover.ts", ...args],
+      { cwd: root, env, encoding: "utf8", windowsHide: true, timeout: 90_000 });
+    const boss = new PgBoss({ connectionString: urlOf(databaseName), schedule: false, supervise: false });
+    try {
+      await boss.start();
+      await boss.createQueue("cron.reset-subscriptions.sweep");
+      await boss.schedule("cron.reset-subscriptions.sweep", "* * * * *");
+      await boss.createQueue("reset-subscriptions.deliver");
+      await boss.createQueue("cron.reset-confirmations.check");
+      await boss.send("reset-subscriptions.deliver", {});
+      const [active] = await boss.fetch("reset-subscriptions.deliver");
+      assert.ok(active);
+      await assert.rejects(alertCli("--check"), /Resolve in-flight legacy Webhook deliveries or jobs/);
+      await boss.complete("reset-subscriptions.deliver", active.id);
+    } finally { await boss.stop(); }
+    await assert.rejects(runMigrations(db, root), /refusing to drop nonempty table monitor_webhook_deliveries/);
+    const cutoverBackup = output("before-alert-cutover.dump");
+    execFileSync(dumpCommand, ["--format=custom", "--no-owner", "--no-privileges", "--file", cutoverBackup, "--dbname", urlOf(databaseName)], { env, stdio: "pipe" });
+    const beforeAlert = await snapshot();
+    await assert.rejects(alertCli("--apply", "--worker-stopped", "--backup", invalidBackup), /custom-format dump/);
+    assert.deepEqual(await snapshot(), beforeAlert);
+    await alertCli("--apply", "--worker-stopped", "--backup", cutoverBackup);
+    await alertCli("--apply", "--worker-stopped", "--backup", cutoverBackup);
+    assert.equal((await db`SELECT count(*)::int AS count FROM monitor_webhook_deliveries`)[0].count, 0);
+    assert.equal((await db`SELECT count(*)::int AS count FROM monitor_state WHERE starts_with(key,'webhook:')`)[0].count, 0);
+    assert.equal((await db`SELECT value->>'revision' AS revision FROM monitor_state WHERE monitor_id=${codex.monitorId} AND key='reset-alert:event:legacy-date'`)[0].revision, "7");
+    assert.deepEqual([...await db`SELECT name FROM pgboss.queue ORDER BY name`].map(row => row.name), ["cron.reset-confirmations.check"]);
+    assert.equal((await db`SELECT count(*)::int AS count FROM pgboss.schedule`)[0].count, 0);
+    assert.equal((await db`SELECT count(*)::int AS count FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`)[0].count, 0);
+    assert.equal(await runMigrations(db, root), 3);
     assert.equal(await runMigrations(db, root), 0);
   } finally {
     await restored?.end(); await db?.end();

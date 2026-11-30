@@ -143,6 +143,22 @@ case $1 in
     elif [[ $* == *' web printenv AIHOT_RELEASE'* ]]; then printf '%s\n' "$RELEASE_SHA";
     else exit 92; fi;;
   run)
+    if [[ $* == *modules/reset-monitor/scripts/alert-cutover.ts* ]]; then
+      case $* in
+        *' --check')
+          [[ $TEST_WORKER_RUNNING != true || -e $NEWSHOT_ROOT/worker-stopped ]] || exit 37
+          [[ $FAIL_STAGE != alert_check ]] || exit 38;;
+        *' --apply '*)
+          [[ $* == *' --worker-stopped --backup /run/newshot-backup.dump' ]] || exit 39
+          args=("$@")
+          backup_file=
+          for arg in "${args[@]}"; do
+            if [[ $arg == *:/run/newshot-backup.dump:ro ]]; then backup_file=${arg%:/run/newshot-backup.dump:ro}; fi
+          done
+          [[ -s $backup_file && $FAIL_STAGE != alert_apply ]] || exit 40;;
+      esac
+      printf '{"legacyKeys":1,"deliveries":[]}\n'
+    fi
     if [[ $* == *'accessSync("modules/reset-monitor/scripts/migrate-business-time.ts")'* && $FAIL_STAGE == business_tool ]]; then exit 20; fi
     if [[ $* == *'scripts/migrate.ts --through 0146_monitor_actions_business_time.sql'* && $FAIL_STAGE == business_cutoff ]]; then exit 21; fi
     if [[ $* == *'modules/reset-monitor/scripts/migrate-business-time.ts --apply '* ]]; then
@@ -693,5 +709,44 @@ bash "$release_script" apply "$new_sha" "$approved" > "$root/output" 2>&1 || { c
 [[ $(grep -c ' run --rm --no-deps setup$' "$log") == 1 ]] || die 'ordinary migration setup changed'
 assert_current "$new_sha"
 ok
+
+for stage in success alert_check alert_apply; do
+  fixture "alert_cutover_$stage"
+  mkdir -p "$source/modules/reset-monitor/migrations" "$source/modules/reset-monitor/scripts"
+  printf 'DROP TABLE IF EXISTS monitor_webhook_deliveries;\n' > "$source/modules/reset-monitor/migrations/0162_reset_alert_drop_webhook_deliveries.sql"
+  : > "$source/modules/reset-monitor/scripts/alert-cutover.ts"
+  candidate
+  approved=$(approval)
+  [[ $(node "$tool" get "$root/prepare.json" needsAlertCutover) == true ]] || die 'alert cutover missing from approval plan'
+  [[ -s $bundle/alert-cutover-plan.json ]] || die 'alert cutover inventory missing'
+  : > "$log"
+  if [[ $stage == success ]]; then
+    bash "$release_script" apply "$new_sha" "$approved" > "$root/output" 2>&1 || die 'alert migration failed'
+    assert_current "$new_sha"
+    node - "$log" <<'NODE'
+const lines = require('fs').readFileSync(process.argv[2], 'utf8').split('\n');
+const steps = [' stop worker', 'alert-cutover.ts --check', ' stop api web', ' db pg_dump ', ' db pg_restore ', 'alert-cutover.ts --apply', ' run --rm --no-deps setup', ' up -d --no-deps api web'];
+let previous = -1;
+for (const step of steps) {
+  const index = lines.findIndex(line => line.includes(step));
+  if (index <= previous) throw new Error('Invalid alert cutover order: ' + step);
+  previous = index;
+}
+NODE
+    ! grep -q ' up -d --no-deps worker' "$log" || die 'alert cutover restarted worker'
+  else
+    export FAIL_STAGE=$stage
+    expect_failure "$approved"
+    assert_current "$old_sha"
+    ! grep -q ' run --rm --no-deps setup$' "$log" || die 'failed alert cutover reached migrations'
+    if [[ $stage == alert_check ]]; then
+      ! grep -q ' stop api web' "$log" || die 'preflight stopped API/web'
+      grep -q ' start worker' "$log" || die 'preflight did not restore the previous worker'
+    else
+      assert_blocked
+    fi
+  fi
+  ok
+done
 
 echo "$passed release integration scenarios passed"

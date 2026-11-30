@@ -19,6 +19,8 @@ import { processPending, collectPosts, monitorTick, openEvents } from "../backen
 import { cursorKey } from "../config.ts";
 import { recognizeThread, type ActionRecognition } from "../backend/recognize.ts";
 import { translatePublicV2Pending as processPublicV2Pending } from "../backend/public-v2-generate.ts";
+import { captureAlertEvent, initializeAlertBaselines } from "../backend/alert-events.ts";
+import { enableTestAlerts } from "./alert-fixture.ts";
 import { publicV2Snapshot } from "../backend/public-v2.ts";
 import { updateMonitorEvent, updateMonitorPost } from "../backend/admin.ts";
 import { monitorEventDetail, previewMonitorEventReview, submitMonitorEventReview } from "../backend/manual-review.ts";
@@ -71,12 +73,14 @@ const collector = await stub((_hit, request) => {
   return { tweets: [root], next_cursor: paginateBot && handle === "bot" ? "bot-page-2" : null };
 });
 let transportFailure = false, invalidOutput = false;
+let modelPaymentRequired = false;
 let beforeModelReply: (() => Promise<void>) | null = null;
 let translationRace: (() => Promise<void>) | null = null;
 let invalidTranslation = false;
 const model = await stub(async (_hit, request) => {
   if (beforeModelReply) await beforeModelReply();
   if (transportFailure) return new Reply(429, { error: "Synthetic definite refusal" });
+  if (modelPaymentRequired) return new Reply(402, { error: "Synthetic balance exhausted" });
   const body = JSON.parse(request.body), input = JSON.parse(body.messages[1].content);
   assert.doesNotMatch(body.messages[0].content, /translationZh|contextZh|expectedLanding|statedTime|duplicateOf|"propositions"/);
   let content: unknown;
@@ -114,6 +118,7 @@ beforeEach(async () => {
   await sql`DELETE FROM monitor_event_records`; await sql`DELETE FROM monitor_source_posts`;
   await sql`DELETE FROM monitor_state`; await sql`DELETE FROM receipts`; await sql`DELETE FROM budgets`;
   answers.clear(); modelInputs.clear(); transportFailure = false; invalidOutput = false; translationRace = null;
+  modelPaymentRequired = false;
   editorialInputs.length = 0;
   invalidTranslation = false;
   beforeModelReply = null;
@@ -722,6 +727,64 @@ test("Gemini scans the configured account and publishes its quota confirmation w
   assert.equal(snapshot.events[0]!.updates[0]!.sources[0]!.url, "https://x.com/_mohansolo/status/900301");
 }));
 
+test("Gemini retries recognition three times, then automatically recovers its original window after cooldown", async () => inMonitor(gemini, async () => {
+  const since = "2026-10-23T11:00:00.000Z", startedAt = "2026-10-23T13:00:00.000Z", before = model.hits();
+  mock.timers.enable({ apis: ["Date"], now: new Date(startedAt) });
+  await sql`INSERT INTO monitor_state(monitor_id,key,value) VALUES('gemini',${cursorKey()},${sql.json({ checkpointVersion: 2, scannedThrough: since })})`;
+  answers.set("900301", recognition(geminiResetText, 0));
+  modelPaymentRequired = true;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt) mock.timers.tick(15 * 60_000);
+    await assert.rejects(monitorTick(), /HTTP 402/);
+  }
+  const [failed] = await sql`SELECT value FROM monitor_state WHERE monitor_id='gemini' AND key='collection:window:socialdata'`;
+  assert.equal(failed!.value.failedRuns, 4);
+  assert.equal(failed!.value.startedAt, startedAt);
+  assert.equal(failed!.value.retryAt, "2026-10-23T14:45:00.000Z");
+  assert.equal((await sourcePost("900301"))!.processing_status, "pending");
+  assert.equal((await sql`SELECT value FROM monitor_state WHERE monitor_id='gemini' AND key=${cursorKey()}`)[0]!.value.scannedThrough, since);
+  mock.timers.tick(45 * 60_000);
+  assert.deepEqual(await monitorTick(), { skipped: true, reason: "retry_cooldown", nextRetryAt: failed!.value.retryAt, failedRuns: 4 });
+  assert.equal(model.hits() - before, 4);
+  mock.timers.tick(15 * 60_000);
+  await assert.rejects(monitorTick(), /HTTP 402/);
+  mock.timers.tick(15 * 60_000);
+  const skipped = await monitorTick();
+  assert.ok("reason" in skipped && skipped.reason === "retry_cooldown");
+  assert.equal(model.hits() - before, 5);
+  modelPaymentRequired = false;
+  mock.timers.tick(45 * 60_000);
+  const result = await monitorTick();
+  assert.ok("verifiedAt" in result && result.complete);
+  assert.equal(result.verifiedAt, startedAt);
+  assert.equal(collectionQueries.length, 1);
+  assert.equal(model.hits() - before, 6);
+  const receipts = await sql`SELECT status,attempts FROM receipts WHERE purpose='reset_monitor.gemini.recognize'`;
+  assert.deepEqual([...receipts], [{ status: "completed", attempts: 6 }]);
+  assert.equal((await loadActionInput()).actions.length, 1);
+  assert.equal((await sql`SELECT 1 FROM monitor_state WHERE monitor_id='gemini' AND key='collection:window:socialdata'`).length, 0);
+}));
+
+test("a Gemini window already blocked by a failed recognition resumes from saved collection progress", async () => inMonitor(gemini, async () => {
+  const since = "2026-10-23T11:00:00.000Z", startedAt = "2026-10-23T13:00:00.000Z", roundId = "saved-gemini-window";
+  mock.timers.enable({ apis: ["Date"], now: new Date(startedAt) });
+  await sql`INSERT INTO monitor_state(monitor_id,key,value) VALUES
+    ('gemini',${cursorKey()},${sql.json({ checkpointVersion: 2, scannedThrough: since })}),
+    ('gemini','collection:window:socialdata',${sql.json({ startedAt, roundId })})`;
+  await collectPosts({ startedAt: new Date(startedAt), roundId });
+  modelPaymentRequired = true;
+  await assert.rejects(processPending(), /HTTP 402/);
+  const post = (await sourcePost("900301"))!;
+  assert.equal(post.processing_status, "failed");
+  modelPaymentRequired = false;
+  answers.set(post.id, recognition(geminiResetText, 0));
+  const result = await monitorTick();
+  assert.ok("verifiedAt" in result && result.verifiedAt === startedAt);
+  assert.equal(collectionQueries.length, 1);
+  assert.equal((await sourcePost(post.id))!.source_receipt_id, post.source_receipt_id);
+  assert.equal((await loadActionInput()).actions.length, 1);
+}));
+
 test("pending editorial translation never blocks a completed collection checkpoint", async () => {
   mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-23T13:00:00Z") });
   const checkpointKey = inMonitor(grok, () => cursorKey());
@@ -1017,6 +1080,33 @@ for (const definition of [codex, claude, grok]) test(`${definition.monitorId}: i
   assert.equal(retranslated.posts.find(post => post.id === postIds[0])!.processing_status, "pending");
   assert.deepEqual(await scheduled.run(), { enriched: 0 });
   assert.equal(model.hits() - calls, 11);
+}));
+
+test("translation sends a first publication alert only when the event was waiting for public copy", async () => inMonitor(codex, async () => {
+  enableTestAlerts(["CODEX"]);
+  try {
+    await initializeAlertBaselines([codex]);
+    await sql`INSERT INTO monitor_event_records(monitor_id,id,type,title,created_at)
+      VALUES('codex','published','direct_reset',${sql.json(local("Usage restored"))},${at})`;
+    await sql`INSERT INTO monitor_event_actions(monitor_id,id,event_id,sequence,action,title,time,sources,created_at)
+      VALUES('codex','source-free','published',1,'confirm','{"en":"Usage restored","zh":"额度已恢复"}',${sql.json(bt(at))},'[]',${at})`;
+    await sql.begin(db => captureAlertEvent(db, "published"));
+    const post = await addPost(codex, "Usage limits have been restored.");
+    await sql`INSERT INTO monitor_event_records(monitor_id,id,type,title,created_at)
+      VALUES('codex','waiting','direct_reset',${sql.json(local("Usage restored"))},${at})`;
+    await sql`INSERT INTO monitor_event_actions(monitor_id,id,event_id,sequence,action,title,time,sources,created_at)
+      VALUES('codex','sourced','waiting',1,'confirm','{"en":"Usage restored","zh":"额度已恢复"}',
+        ${sql.json(bt(at))},${sql.json([{ postId: post.id }])},${at})`;
+    await sql.begin(db => captureAlertEvent(db, "waiting"));
+    const pending = async () => [...await sql`SELECT value#>>'{alert,eventId}' AS event, value#>>'{alert,action}' AS action
+      FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:') ORDER BY key`];
+    const first = await pending();
+    assert.deepEqual(first, [{ event: "published", action: "created" }]);
+    assert.deepEqual(await processPublicV2Pending(), { enriched: 2 });
+    assert.ok((await loadActionInput()).actions.every(action => Object.keys(action.title).length === 7));
+    await sql.begin(db => captureAlertEvent(db, "published"));
+    assert.deepEqual(await pending(), [...first, { event: "waiting", action: "created" }]);
+  } finally { process.env.TELEGRAM_PUSH_ENABLED = "false"; }
 }));
 
 test("a failed translation version is not purchased again, while editing the post allows new translation", async () => inMonitor(codex, async () => {

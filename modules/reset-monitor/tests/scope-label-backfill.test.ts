@@ -8,9 +8,10 @@ import { loadActionInput } from "../backend/action-store.ts";
 import { inMonitor } from "../backend/context.ts";
 import { properName } from "../backend/public-v2.ts";
 import { defaultScopeLabel, fixedScopeNote } from "../backend/scope-labels.ts";
-import { captureWebhookEvent, initializeWebhookBaselines, loadWebhookBaselines, readyEvent, replaceWebhookFingerprint } from "../backend/webhook-events.ts";
+import { captureAlertEvent, initializeAlertBaselines, loadAlertBaselines, readyEvent, replaceAlertFingerprint } from "../backend/alert-events.ts";
 import { backendDefinition as codex } from "../../codex-reset/backend-definition.ts";
 import { applyScopeLabels, inventoryScopeLabels } from "../scripts/scope-label-backfill.ts";
+import { enableTestAlerts } from "./alert-fixture.ts";
 import type { EditorialScope } from "../actions.ts";
 
 const at = "2026-10-23T12:00:00Z";
@@ -22,15 +23,15 @@ const oldNote = { zh: "仅限受影响的 Pro 用户" };
 const summary = { ...properName("Only affected Pro users were eligible."), zh: oldNote.zh };
 const inventory = () => sql.begin("read only", db => inventoryScopeLabels(db, [codex], now));
 const apply = (review: unknown) => sql.begin(db => applyScopeLabels(db, review, [codex], now));
-const capture = () => inMonitor(codex, () => sql.begin(db => captureWebhookEvent(db, eventId, undefined, now)));
-const baseline = () => inMonitor(codex, async () => (await loadWebhookBaselines(sql))?.get(eventId));
-const notifications = async () => [...await sql<{ action: string; revision: number }[]>`SELECT payload->>'action' AS action,revision
-  FROM monitor_webhook_notifications ORDER BY revision`];
+const capture = () => inMonitor(codex, () => sql.begin(db => captureAlertEvent(db, eventId, undefined, now)));
+const baseline = () => inMonitor(codex, async () => (await loadAlertBaselines(sql))?.get(eventId));
+const notifications = async () => [...await sql<{ action: string; revision: number }[]>`SELECT value#>>'{alert,action}' AS action,(value#>>'{alert,revision}')::int AS revision
+  FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:') ORDER BY revision`];
 
 beforeEach(async () => {
-  await sql`DELETE FROM monitor_webhook_deliveries`;
-  await sql`DELETE FROM monitor_webhook_notifications`;
-  await sql`DELETE FROM monitor_webhook_subscriptions`;
+
+
+
   await sql`DELETE FROM monitor_event_actions`;
   await sql`DELETE FROM monitor_event_records`;
   await sql`DELETE FROM monitor_source_posts`;
@@ -51,15 +52,12 @@ async function addAction(action: "confirm" | "progress", text: { zh: string } = 
     VALUES('codex',${action},${eventId},${sequence},${action},${sql.json(text)},${sql.json({ kind: "instant", at })},${sql.json([{ postId: sourceId }])},${at})`;
 }
 
-async function enableSubscription() {
-  await sql`INSERT INTO monitor_webhook_subscriptions(id,name,url,platforms,enabled,enabled_at,secret)
-    VALUES('20000000-0000-4000-8000-000000000001','scope fixture','https://example.test/webhook',ARRAY['codex'],true,${at},'fixture-secret')`;
-}
+async function enableSubscription() { enableTestAlerts(); }
 
 test("historical custom unknown labels require review and preserve eligibility in the sourced action summary", async () => {
   await addEvent({ type: "unknown", note: oldNote });
   await addAction("confirm");
-  await initializeWebhookBaselines([codex], now);
+  await initializeAlertBaselines([codex], now);
   const before = await baseline();
   assert.ok(before?.historicalPending);
   const snapshot = await inventory();
@@ -80,7 +78,7 @@ test("historical custom unknown labels require review and preserve eligibility i
 
 test("a draft retains its first created notification when its scope is backfilled", async () => {
   await addEvent();
-  await initializeWebhookBaselines([codex], now);
+  await initializeAlertBaselines([codex], now);
   await enableSubscription();
   const before = await baseline();
   assert.ok(before?.withdrawn);
@@ -96,7 +94,7 @@ test("a draft retains its first created notification when its scope is backfille
 test("backfill advances only the verified fingerprint and stops on a real update still awaiting translation", async () => {
   await addEvent();
   await addAction("confirm");
-  await initializeWebhookBaselines([codex], now);
+  await initializeAlertBaselines([codex], now);
   await enableSubscription();
   const before = await baseline();
   assert.ok(before?.fingerprint);
@@ -104,12 +102,12 @@ test("backfill advances only the verified fingerprint and stops on a real update
   await capture();
   const pending = await inventory();
   assert.deepEqual(pending.unpublished, [{ monitorId: "codex", id: eventId }]);
-  await assert.rejects(apply({ fingerprint: pending.fingerprint, selected: [] }), /尚未发布的 Webhook 变更/);
+  await assert.rejects(apply({ fingerprint: pending.fingerprint, selected: [] }), /尚未发布的 通知 变更/);
   assert.deepEqual(await baseline(), before);
   await sql`UPDATE monitor_event_actions SET title=${sql.json(properName("Further details"))} WHERE monitor_id='codex' AND id='progress'`;
   await capture();
   assert.deepEqual(await notifications(), [{ action: "updated", revision: 1 }]);
-  await sql`UPDATE monitor_webhook_deliveries SET status='sent',sent_at=now()`;
+  await sql`UPDATE monitor_state SET value=value || '{"status":"sent"}'::jsonb WHERE starts_with(key,'reset-alert:delivery:')`;
   const published = await baseline();
   const { fingerprint, unpublished } = await inventory();
   assert.deepEqual(unpublished, []);
@@ -124,14 +122,14 @@ test("backfill advances only the verified fingerprint and stops on a real update
 test("a stored all-users label rebases the previous unspecified label without a new revision", async () => {
   await addEvent({ type: "unknown", note: fixedScopeNote("unknown") });
   await addAction("confirm");
-  await initializeWebhookBaselines([codex], now);
+  await initializeAlertBaselines([codex], now);
   await enableSubscription();
   const current = await baseline();
   await inMonitor(codex, async () => {
     const input = await loadActionInput();
     const event = readyEvent(input.events[0]!, input, now)!;
     const previous = { ...event, scope: { type: "unknown", note: defaultScopeLabel("unknown") } };
-    await replaceWebhookFingerprint(sql, eventId, sha256(stableJson(previous)));
+    await replaceAlertFingerprint(sql, eventId, sha256(stableJson(previous)));
   });
   const { fingerprint, unpublished } = await inventory();
   assert.deepEqual(unpublished, []);

@@ -17,7 +17,7 @@ import { inMonitor } from "../backend/context.ts";
 import { processPublicV2Pending } from "../backend/public-v2-generate.ts";
 import { geminiBackfillGate } from "../backend/scan.ts";
 import { processPending } from "../backend/thread-processing.ts";
-import { establishHistoricalWebhookBaselines } from "../backend/webhook-events.ts";
+import { establishHistoricalAlertBaselines } from "../backend/alert-events.ts";
 
 const scope = "gemini";
 const stageKey = "backfill:gemini:stage:v1";
@@ -184,7 +184,7 @@ async function apply(bundle: Bundle) {
     for (const item of bundle.state) await saveState(tx, item.key, item.value);
     const eventIds = new Set([...bundle.changes.monitor_event_records.map(item => item.id),
       ...bundle.changes.monitor_event_actions.map(item => String(item.event_id))]);
-    await establishHistoricalWebhookBaselines(tx, eventIds);
+    await establishHistoricalAlertBaselines(tx, eventIds);
     const upper = new Date(bundle.upper).toISOString();
     const existing = await readState(tx, collectionCoverageKey());
     if (existing && Date.parse(CollectionCoverage.parse(existing).scopeEffectiveAt ?? upper) > bundle.upper) {
@@ -207,7 +207,7 @@ async function main() {
   const [database] = await sql`SELECT current_database() AS name`;
   if (mode === "collect" || mode === "export") {
     if (!String(database?.name).endsWith("_gemini_stage")) throw new Error("Staging database name must end with _gemini_stage");
-    for (const key of ["WEBHOOK_PUSH_ENABLED", "SERVERCHAN_ENABLED", "FEISHU_CONTENT_PUSH_ENABLED", "FEISHU_INTERNAL_ENABLED", "INDEXNOW_SUBMIT_ENABLED"]) {
+    for (const key of ["RESEND_PUSH_ENABLED", "TELEGRAM_PUSH_ENABLED", "SERVERCHAN_ENABLED", "FEISHU_CONTENT_PUSH_ENABLED", "FEISHU_INTERNAL_ENABLED", "INDEXNOW_SUBMIT_ENABLED"]) {
       if (process.env[key] === "true") throw new Error("Disable delivery in the staging process");
     }
     if (mode === "export") {

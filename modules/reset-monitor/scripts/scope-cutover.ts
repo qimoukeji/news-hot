@@ -16,7 +16,7 @@ import { editorialKey, editorialVersion, saveEditorialState } from "../backend/e
 import { projectPublicV2 } from "../backend/public-v2.ts";
 import { cancelReviewNotification } from "../backend/review-notifications.ts";
 import { completeStandardScopeLabel, defaultScopeLabel, fixedScopeNote, hasCustomScopeNote } from "../backend/scope-labels.ts";
-import { assertScopeCutoverComplete, legacyScopeBaselineKey, readyEvent, rebaseScopeWebhookHistory, refreshWebhookBaseline, retiredScopeFields } from "../backend/webhook-events.ts";
+import { assertScopeCutoverComplete, legacyScopeBaselineKey, readyEvent, establishHistoricalAlertBaselines, retiredScopeFields } from "../backend/alert-events.ts";
 
 import { legacyEditorialStatus, legacyEditorialVersion, legacyProjectedEvent, loadLegacyTimeInput, planTimeCutover,
   sourceInstant, type LegacyTimeInput } from "./time-cutover.ts";
@@ -81,7 +81,7 @@ async function snapshot(db: Db, definitions: readonly ResetMonitorBackendDefinit
     monitors.push({ definition, input, states, timePlan, inferred });
     await inMonitor(definition, async () => {
       for (const row of input.events) {
-        const before = states.find(state => state.key === `webhook:event:${row.id}`)?.value;
+        const before = states.find(state => state.key === `reset-alert:event:${row.id}`)?.value;
         if (!before || before.historicalPending) continue;
         const withdrawn = row.withdrawn || !reduceEvent(row, timePlan.after);
         const fingerprints = new Set<string>();
@@ -103,32 +103,26 @@ async function snapshot(db: Db, definitions: readonly ResetMonitorBackendDefinit
       }
     });
   }
-  const deliveries = await db`SELECT d.id,d.status,n.monitor_id,n.event_id,n.revision
-    FROM monitor_webhook_deliveries d JOIN monitor_webhook_notifications n ON n.id=d.notification_id
-    WHERE d.status IN ('pending','sending','failed')
-    ORDER BY d.id`;
+  const deliveries = await db`SELECT key AS id,value->>'status' AS status,monitor_id,value#>>'{alert,eventId}' AS event_id
+    FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:') AND value->>'status' IN ('pending','sending','failed') ORDER BY monitor_id,key`;
   const pending = await db`SELECT monitor_id,key FROM monitor_state WHERE starts_with(key,'recognition:pending:') ORDER BY monitor_id,key`;
-  const subscriptions = await db`SELECT platforms,count(*)::int AS count FROM monitor_webhook_subscriptions
-    WHERE enabled GROUP BY platforms ORDER BY platforms`;
+
   const ids = definitions.map(definition => definition.monitorId);
   const unconfigured = await db`SELECT monitor_id,id FROM monitor_event_records WHERE NOT(monitor_id=ANY(${ids}::text[]))
     AND scope ?| ${[...retiredScopeFields]}::text[]
     UNION ALL SELECT monitor_id,'action:' || id FROM monitor_event_actions WHERE NOT(monitor_id=ANY(${ids}::text[]))
     UNION ALL SELECT monitor_id,'state:' || key AS id FROM monitor_state
     WHERE NOT(monitor_id=ANY(${ids}::text[])) AND key=${legacyScopeBaselineKey} ORDER BY monitor_id,id`;
-  const notifications = await db`SELECT * FROM monitor_webhook_notifications ORDER BY id`;
-  const allDeliveries = await db`SELECT * FROM monitor_webhook_deliveries ORDER BY id`;
-  const allSubscriptions = await db`SELECT * FROM monitor_webhook_subscriptions ORDER BY id`;
   const allStates = await db`SELECT * FROM monitor_state ORDER BY monitor_id,key`;
   const settings = await db`SELECT key,value,updated_at FROM settings WHERE key='reset.review-notifications'`;
   const target = new URL(config.databaseUrl);
   target.username = ""; target.password = ""; target.search = ""; target.hash = "";
-  const fingerprint = sha256(stableJson({ target: target.href, pending, deliveries, notifications, allDeliveries, allSubscriptions, allStates, settings, subscriptions, unconfigured, unpublished,
+  const fingerprint = sha256(stableJson({ target: target.href, pending, deliveries, allStates, settings, unconfigured, unpublished,
     monitors: monitors.map(({ definition, input, inferred }) => ({ monitor: definition.monitorId, inferred, ...input,
       standaloneFollowupIds: [...input.standaloneFollowupIds ?? []].sort(),
       invalidatedInferenceIds: [...input.invalidatedInferenceIds ?? []].sort(),
       manualConfirmationIds: [...input.manualConfirmationIds ?? []].sort() })) }));
-  return { monitors, deliveries, pending, subscriptions, unconfigured, unpublished, fingerprint };
+  return { monitors, deliveries, pending, unconfigured, unpublished, fingerprint };
 }
 
 export async function inventoryScopeCutover(db: Db, definitions: readonly ResetMonitorBackendDefinition[], now = Date.now()) {
@@ -153,7 +147,7 @@ export async function inventoryScopeCutover(db: Db, definitions: readonly ResetM
     inferredConfirmations: state.monitors.flatMap(({ definition, inferred }) => inferred.map(action => ({ monitorId: definition.monitorId, ...action }))),
     timeDeliveriesToCancel: state.deliveries.filter(row => row.status === "failed" && affected.has(recordKey(row.monitor_id, row.event_id))).map(row => row.id),
     timeProblems: state.monitors.flatMap(({ definition, timePlan }) => timePlan.problems.map(problem => ({ monitorId: definition.monitorId, ...problem }))),
-    pendingRecognition: state.pending, deliveries: state.deliveries, enabledSubscriptions: state.subscriptions, unconfigured: state.unconfigured,
+    pendingRecognition: state.pending, deliveries: state.deliveries, unconfigured: state.unconfigured,
     unpublishedEvents: state.unpublished,
     events, reviewTemplate: { fingerprint: state.fingerprint,
       times: times.map(({ monitorId, actionId }) => ({ monitorId, actionId, reviewed: false })), events: events.filter(row => row.reviewRequired)
@@ -164,8 +158,7 @@ export async function inventoryScopeCutover(db: Db, definitions: readonly ResetM
 export async function executeScopeCutover(db: Db, definitions: readonly ResetMonitorBackendDefinition[], input: unknown, now = Date.now()) {
   const review = reviewSchema.parse(input);
   await db`SET LOCAL lock_timeout='5s'`;
-  await db`LOCK TABLE monitor_event_records,monitor_event_actions,monitor_source_posts,monitor_state,
-    monitor_webhook_subscriptions,monitor_webhook_notifications,monitor_webhook_deliveries,settings IN SHARE ROW EXCLUSIVE MODE`;
+  await db`LOCK TABLE monitor_event_records,monitor_event_actions,monitor_source_posts,monitor_state,settings IN SHARE ROW EXCLUSIVE MODE`;
   const state = await snapshot(db, definitions, now);
   if (state.fingerprint !== review.fingerprint) throw new Error("Scope cutover input changed; review a fresh inventory");
   if (state.pending.length || state.deliveries.some(row => row.status !== "failed") || state.unconfigured.length || state.unpublished.length) {
@@ -280,13 +273,11 @@ export async function executeScopeCutover(db: Db, definitions: readonly ResetMon
     const verified = planTimeCutover(saved);
     if (verified.changes.length || verified.problems.length) throw new Error("Time cutover did not reach a stable result");
     projectPublicV2(saved, definition, now);
-    if (timeEvents.length) await db`UPDATE monitor_webhook_deliveries d SET status='cancelled',next_attempt_at=NULL,
-      last_error='Time contract switched; historical payload will not be replayed',updated_at=clock_timestamp()
-      FROM monitor_webhook_notifications n WHERE d.notification_id=n.id AND n.monitor_id=${definition.monitorId}
-      AND n.event_id=ANY(${timeEvents}::text[]) AND d.status='failed'`;
-    await rebaseScopeWebhookHistory(db, saved, now);
-    // Refresh time-only monitors as well; preserve every existing revision and sent payload.
-    for (const row of saved.events) await refreshWebhookBaseline(db, row.id);
+    if (timeEvents.length) await db`UPDATE monitor_state SET value=value || '{"status":"skipped","reason":"time_contract_changed"}'::jsonb,updated_at=clock_timestamp()
+      WHERE monitor_id=${definition.monitorId} AND starts_with(key,'reset-alert:delivery:')
+      AND value#>>'{alert,eventId}'=ANY(${timeEvents}::text[]) AND value->>'status'='failed'`;
+    await establishHistoricalAlertBaselines(db, new Set(saved.events.map(row => row.id)), now);
+    await db`DELETE FROM monitor_state WHERE monitor_id=${definition.monitorId} AND key=${legacyScopeBaselineKey}`;
   });
   await assertScopeCutoverComplete(db);
   await audit("operator", "reset_monitor.scope_cutover", "reset-monitors", "Normalize reviewed historical times and preserve eligibility text without sending historical notifications",
@@ -311,7 +302,7 @@ async function main() {
     }
     if (!values["worker-stopped"] || !values["database-backup"]) throw new Error("Apply requires stopped API/workers and a complete database backup");
     for (const [key, value] of Object.entries(process.env)) if (value === "true" &&
-      (["COLLECT_ENABLED", "MODEL_CALLS_ENABLED", "WEBHOOK_PUSH_ENABLED", "SERVERCHAN_ENABLED", "INDEXNOW_SUBMIT_ENABLED"].includes(key)
+      (["COLLECT_ENABLED", "MODEL_CALLS_ENABLED", "RESEND_PUSH_ENABLED", "TELEGRAM_PUSH_ENABLED", "SERVERCHAN_ENABLED", "INDEXNOW_SUBMIT_ENABLED"].includes(key)
         || /^FEISHU_.*_ENABLED$/.test(key))) throw new Error(`${key} must stay disabled during the scope cutover`);
     const variable = values["verification-database-env"];
     if (variable && (!/^[A-Z][A-Z0-9_]*$/.test(variable) || !process.env[variable])) throw new Error("Specify the name of a configured verification database variable");

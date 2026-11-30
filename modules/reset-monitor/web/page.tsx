@@ -13,6 +13,7 @@ import { EventActionRow, EventCardFrame } from "./components/EventCard.tsx";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
 import type { Screen } from "@aihot/web/components/shell/screens";
 import { IconArrowUpRight, IconCalendar, IconChart, IconLink } from "@aihot/web/components/icons";
+import { AlertControls } from "./alert-controls.tsx";
 
 export function createPublicPage(profile: ResetMonitorWebProfile) {
   const title = `${profile.product} 今天会重置吗？`;
@@ -85,6 +86,7 @@ function ResetMonitorPage() {
       <h1 data-page-title="" className="text-[24px] font-semibold leading-[1.3] text-ink">{title}</h1>
       <p className="mt-2 text-[13px] text-ink-3">关注 {accounts} 发布的消息，筛选重置信号，推送提醒，省得你反复刷推</p>
       <p className="mt-1 text-[12px] text-ink-4">具体时刻按北京时间显示 · UTC+8，纯日期保留来源日期</p>
+      <AlertControls key={overview.platform} platform={overview.platform} />
     </header>
     <ResetForecast overview={overview} initialNow={data.initialNow} />
     <dl aria-label="重置概览" className="mt-4 grid divide-y divide-line overflow-hidden rounded-sheet border border-line-strong bg-surface sm:grid-cols-3 sm:divide-x sm:divide-y-0">

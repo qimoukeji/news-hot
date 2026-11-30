@@ -12,15 +12,16 @@ import { createMonitorEvent, listMonitorPosts } from "../backend/admin.ts";
 import { loadActionInput, sourcePost, writePostActions } from "../backend/action-store.ts";
 import { monitorPostDetail, monitorEventDetail, previewMonitorReview, submitMonitorReview, previewMonitorEventReview, submitMonitorEventReview } from "../backend/manual-review.ts";
 import { properName, publicV2Snapshot } from "../backend/public-v2.ts";
-import { createSubscription } from "../backend/webhooks.ts";
-import { webhookPayloadSchema } from "../webhooks.ts";
+import { initializeAlertBaselines } from "../backend/alert-events.ts";
+import { enableTestAlerts } from "./alert-fixture.ts";
+import type { ResetAlert } from "../backend/alert-types.ts";
 import { reduceEvent } from "../actions.ts";
 import { config } from "@aihot/backend/config";
 
 const definitions = [codex, claude, grok];
 const fact = (action: "announce" | "confirm" | "progress" | "amend" = "confirm") => ({ action, title: properName("Official quota result"), summary: properName("Verified source fact"), time: bt("2026-10-01T12:00:00Z") });
 beforeEach(async () => {
-  await sql`DELETE FROM monitor_webhook_deliveries`; await sql`DELETE FROM monitor_webhook_notifications`; await sql`DELETE FROM monitor_webhook_subscriptions`;
+
   await sql`DELETE FROM monitor_event_actions`; await sql`DELETE FROM monitor_event_records`; await sql`DELETE FROM monitor_source_posts`; await sql`DELETE FROM monitor_state`; await sql`DELETE FROM audit_log`;
 });
 after(async () => { await stopBoss(); await closeDb(); });
@@ -46,7 +47,8 @@ async function associate(id: string, commands: Record<string, unknown>) {
 
 for (const definition of definitions) test(`${definition.monitorId}: creating an event, first action and selected source is atomic and notifies only after commit`, async () => inMonitor(definition, async () => {
   await addPost("review");
-  await createSubscription({ name: "Post association", url: "https://8.8.8.8/hook", platforms: [definition.publicV2!.platform], enabled: true, reason: "Local test" }, "test-admin", definitions);
+  enableTestAlerts();
+  await initializeAlertBaselines(definitions);
   const body = await postBody("review", {
     events: { create: [{ localKey: "event", type: "direct_reset", title: properName("Created from source"), summary: null }] },
     actions: { create: [{ localKey: "action", eventKey: "event", ...fact() }] }, sources: { add: [{ actionKey: "action", postId: "review" }] },
@@ -56,17 +58,17 @@ for (const definition of definitions) test(`${definition.monitorId}: creating an
   assert.equal(preview.postChange!.after.processingStatus, "processed");
   assert.equal(preview.postChange!.after.reviewReason, null);
   assert.equal((await sourcePost("review"))!.processing_status, "needs_attention", "preview must not complete the post");
-  assert.equal((await loadActionInput()).events.length, 0); assert.equal((await sql`SELECT id FROM monitor_webhook_notifications`).length, 0);
+  assert.equal((await loadActionInput()).events.length, 0); assert.equal((await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).length, 0);
   await assert.rejects(submitMonitorReview("review", body, "association-admin"), /预览/);
   assert.equal((await loadActionInput()).events.length, 0);
   await submitMonitorReview("review", { ...body, previewToken: preview.previewToken }, "association-admin");
   const input = await loadActionInput(); assert.equal(input.events.length, 1); assert.equal(input.actions.length, 1);
   assert.deepEqual(input.actions[0]!.sources, [{ postId: "review" }]); assert.equal(input.posts[0]!.processing_status, "processed"); assert.equal(input.posts[0]!.review_reason, null);
   assert.equal((await publicV2Snapshot()).events.length, 1);
-  const notifications = await sql`SELECT payload FROM monitor_webhook_notifications`;
-  assert.equal(notifications.length, 1); assert.equal(webhookPayloadSchema.parse(notifications[0]!.payload).action, "created");
+  const notifications = await sql`SELECT value->'alert' AS payload FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`;
+  assert.equal(notifications.length, 1); assert.equal((notifications[0]!.payload as ResetAlert).action, "created");
   await assert.rejects(submitMonitorReview("review", { ...body, previewToken: preview.previewToken }, "association-admin"), /变化/);
-  assert.equal((await sql`SELECT id FROM monitor_webhook_notifications`).length, 1);
+  assert.equal((await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).length, 1);
   const [audit] = await sql`SELECT actor,reason,before,after FROM audit_log WHERE action=${definition.names.auditActionPrefix + ".review"}`;
   assert.equal(audit!.actor, "association-admin"); assert.equal(audit!.reason, "后台帖子关联"); assert.equal(JSON.stringify(audit).includes("Private body"), false);
   assert.equal(audit!.before.post.processing_status, "needs_attention");
@@ -229,7 +231,8 @@ test("a mixed association batch creates independent events, adds sources and rem
   const original = await existingEvent(), reviewPost = await addPost("review", "failed");
   await sql.begin(db => writePostActions(db, reviewPost, [{ eventId: "old-only", ...fact(), title: properName("Previous standalone fact") }], { events: [{ id: "old-only", type: "bonus_credit", title: properName("Previous source event") }] }));
   const removable = (await loadActionInput()).actions.find(action => action.event_id === "old-only")!;
-  await createSubscription({ name: "Batch post association", url: "https://8.8.8.8/hook", platforms: [codex.publicV2!.platform], enabled: true, reason: "Local test" }, "test-admin", definitions);
+  enableTestAlerts();
+  await initializeAlertBaselines(definitions);
   const commands = {
     events: { create: [
       { localKey: "fresh-announcement", type: "direct_reset", title: properName("New announced event") },
@@ -247,11 +250,11 @@ test("a mixed association batch creates independent events, adds sources and rem
       { actionKey: "first-confirmation", postId: "review" },
     ], remove: [{ actionId: removable.id, postId: "review" }] },
   };
-  const before = await loadActionInput(), priorNotifications = await sql`SELECT id FROM monitor_webhook_notifications`, priorAudits = await sql`SELECT id FROM audit_log`;
+  const before = await loadActionInput(), priorNotifications = await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`, priorAudits = await sql`SELECT id FROM audit_log`;
   let body = await postBody("review", commands);
   const preview = (await previewMonitorReview("review", body))!;
   assert.deepEqual(await loadActionInput(), before, "preview cannot persist any part of a mixed batch");
-  assert.equal((await sql`SELECT id FROM monitor_webhook_notifications`).length, priorNotifications.length);
+  assert.equal((await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).length, priorNotifications.length);
   assert.equal((await sql`SELECT id FROM audit_log`).length, priorAudits.length);
   assert.deepEqual(preview.lastSourceRemovals.map(change => change.actionId), [removable.id]);
   assert.equal(preview.changes.length, 4);
@@ -260,7 +263,7 @@ test("a mixed association batch creates independent events, adds sources and rem
   const concurrent = await loadActionInput();
   await assert.rejects(submitMonitorReview("review", { ...body, previewToken: preview.previewToken }, "batch-association-admin"), /变化/);
   assert.deepEqual(await loadActionInput(), concurrent, "a stale selected record rejects every staged operation");
-  assert.equal((await sql`SELECT id FROM monitor_webhook_notifications`).length, priorNotifications.length);
+  assert.equal((await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).length, priorNotifications.length);
   assert.equal((await sql`SELECT id FROM audit_log`).length, priorAudits.length);
 
   const invalid = { ...commands, actions: { create: commands.actions.create.map(action => action.localKey === "first-announcement" ? { ...action, action: "progress" } : action) } };
@@ -290,7 +293,7 @@ test("a mixed association batch creates independent events, adds sources and rem
   assert.equal(completed.processing_status, "processed"); assert.equal(completed.review_reason, null);
   const audits = await sql`SELECT reason,before,after FROM audit_log WHERE actor='batch-association-admin'`;
   assert.equal(audits.length, 1); assert.equal(audits[0]!.reason, "后台帖子关联"); assert.equal(JSON.stringify(audits).includes("Private body"), false);
-  const notifications = (await sql`SELECT payload FROM monitor_webhook_notifications`).map(row => webhookPayloadSchema.parse(row.payload));
+  const notifications = (await sql`SELECT value->'alert' AS payload FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`).map(row => row.payload as ResetAlert);
   for (const event of [announcement, confirmation]) assert.equal(notifications.filter(notification => notification.eventId === event.id && notification.action === "created").length, 1);
 }));
 

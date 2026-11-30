@@ -10,7 +10,7 @@ import { inMonitor } from "../backend/context.ts";
 import { sourcePost, writePostActions, loadActionInput } from "../backend/action-store.ts";
 import { monitorEventDetail, previewMonitorEventReview, submitMonitorEventReview } from "../backend/manual-review.ts";
 import { properName, publicV2Snapshot } from "../backend/public-v2.ts";
-import { sweepConfirmationResults } from "../backend/webhook-events.ts";
+import { sweepConfirmationResults } from "../backend/alert-events.ts";
 import { reduceEvent } from "../actions.ts";
 beforeEach(async () => {
   await sql`DELETE FROM monitor_event_actions`; await sql`DELETE FROM monitor_event_records`; await sql`DELETE FROM monitor_source_posts`; await sql`DELETE FROM monitor_state`; await sql`DELETE FROM audit_log`;

@@ -11,7 +11,7 @@ import { storeCollectedPost, sourcePost, loadActionInput } from "../backend/acti
 import { applyOfflineRecognition, applyRecognitionGroup } from "../backend/assemble.ts";
 import { processPending } from "../backend/thread-processing.ts";
 import { publicV2Snapshot } from "../backend/public-v2.ts";
-import { sweepConfirmationResults } from "../backend/webhook-events.ts";
+import { sweepConfirmationResults } from "../backend/alert-events.ts";
 import { monitorPostDetail, previewMonitorReview, submitMonitorReview } from "../backend/manual-review.ts";
 import type { ActionRecognitionBody, ThreadRecognitionInput } from "../backend/recognize.ts";
 import { threadOutputSchema } from "../backend/recognize.ts";

@@ -1,6 +1,6 @@
 import { ModuleRunResults } from "@aihot/backend/modules";
 import { sql } from "@aihot/backend/db";
-import { REVIEW_NOTIFICATION_JOB } from "../subscriptions-module.ts";
+import { REVIEW_NOTIFICATION_JOB } from "../alerts-module.ts";
 import { reviewNotificationCounts, type ReviewNotificationError, type ReviewNotificationIssue, type ReviewNotificationRun, type ReviewNotificationRunData, type ReviewNotificationStatistics } from "../review-notification-run-data.ts";
 import type { ResetMonitorBackendDefinition } from "./context.ts";
 import { reviewNotificationIssues } from "./review-notifications.ts";

@@ -2,15 +2,21 @@ import { formatBusinessTime } from "../business-time.ts";
 import { randomUUID } from "node:crypto";
 import { config } from "@aihot/backend/config";
 import { sql, type Db } from "@aihot/backend/db";
+import { shutdownSignal } from "@aihot/backend/lib/shutdown";
+import { ReceiptBusyError } from "@aihot/backend/providers/receipts";
 import { deliverContent } from "@aihot/backend/notify/deliver";
 import { monitor, monitorId, authorHandles, purpose } from "./context.ts";
 import { publicV2Snapshot } from "./public-v2.ts";
 import { cursorKey, watermarksKey, collectorName } from "../config.ts";
 import { collectPosts, collectionProgressKey, CollectionIncompleteError } from "./collection.ts";
 import { processPending } from "./thread-processing.ts";
+import { cancelReviewNotification } from "./review-notifications.ts";
 
 const PUSH_MAX_AGE_MS = 36 * 3600_000;
+const FAILED_RUNS_BEFORE_COOLDOWN = 4; // The initial attempt and three scheduled retries.
+const RETRY_COOLDOWN_MS = 3600_000;
 interface Cursor { checkpointVersion: 2; scannedThrough?: string }
+interface Window { startedAt: string; roundId: string; failedRuns?: number; retryAt?: string }
 async function getState<T>(key: string): Promise<T | null> {
   const [row] = await sql<{ value: T }[]>`SELECT value FROM monitor_state WHERE monitor_id=${monitorId()} AND key=${key}`;
   return row?.value ?? null;
@@ -31,6 +37,19 @@ async function pendingPosts(): Promise<number> {
       SELECT 1 FROM receipts WHERE id=post.model_receipt_id AND purpose=${purpose("recognize")}
         AND status IN ('completed','failed') AND response IS NOT NULL))`;
   return row?.n ?? 0;
+}
+async function resumeFailedPosts() {
+  // Older workers settled request failures without an answer as failed, rather than keeping the group pending.
+  await sql.begin(async db => {
+    const restored = await db<{ id: string }[]>`UPDATE monitor_source_posts post
+      SET processing_status='pending', review_reason=NULL, updated_at=clock_timestamp()
+      WHERE monitor_id=${monitorId()} AND NOT context_only AND lower(author)=ANY(${authorHandles()}::text[])
+        AND processing_status='failed' AND NOT EXISTS (
+          SELECT 1 FROM receipts WHERE id=post.model_receipt_id AND purpose=${purpose("recognize")}
+            AND status IN ('completed','failed') AND response IS NOT NULL)
+      RETURNING post.id`;
+    for (const post of restored) await cancelReviewNotification(db, post.id);
+  });
 }
 export { collectPosts } from "./collection.ts";
 export { openEvents } from "./open-events.ts";
@@ -93,27 +112,40 @@ export async function monitorTick() {
 }
 async function tick() {
   const windowKey = `collection:window:${collectorName()}`;
-  let window = await getState<{ startedAt: string; roundId: string }>(windowKey);
-  const resume = window !== null;
-  if (!window) {
-    window = { startedAt: new Date().toISOString(), roundId: randomUUID() };
-    await setState(windowKey, window);
+  const saved = await getState<Window>(windowKey);
+  const window: Window = saved ?? { startedAt: new Date().toISOString(), roundId: randomUUID() };
+  if (window.retryAt && Date.now() < Date.parse(window.retryAt)) {
+    return { skipped: true, reason: "retry_cooldown", nextRetryAt: window.retryAt, failedRuns: window.failedRuns };
   }
+  if (!saved) await setState(windowKey, window);
   const started = new Date(window.startedAt);
-  await touchWatermarks({ lastAttemptAt: new Date().toISOString(), windowStartedAt: started.toISOString() });
-  const collected = await collectPosts({ startedAt: started, roundId: window.roundId, resume }).catch(async error => {
+  const result = await runWindow().catch(async error => {
+    const busy = error instanceof ReceiptBusyError || error instanceof CollectionIncompleteError
+      && error.detail.searchFailures.every(failure => failure.reason === "request_busy");
+    if (!busy && !shutdownSignal.signal.aborted && process.env.COLLECT_ENABLED === "true" && config.modelCallsEnabled) {
+      window.failedRuns = Math.min((window.failedRuns ?? 0) + 1, FAILED_RUNS_BEFORE_COOLDOWN);
+      if (window.failedRuns === FAILED_RUNS_BEFORE_COOLDOWN) window.retryAt = new Date(Date.now() + RETRY_COOLDOWN_MS).toISOString();
+      await setState(windowKey, window);
+    }
     if (error instanceof CollectionIncompleteError) error.detail.pending = await pendingPosts();
     throw error;
   });
-  if (!collected.collectionComplete) return { ...collected, outcome: "partial", complete: false, reason: "page_limit", processed: 0, failed: 0, groups: 0, modelCalls: 0, reviewed: 0, schemaFailures: 0, pushed: 0, pending: await pendingPosts() };
-  const result = await processPending();
-  const pending = await pendingPosts();
-  if (pending) throw new Error(`Monitor round incomplete: ${pending} posts pending or failed`);
-  await sql.begin(async db => {
-    await setState(cursorKey(), { checkpointVersion: 2, scannedThrough: started.toISOString() }, db);
-    await touchWatermarks({ lastVerifiedAt: started.toISOString() }, db);
-    await db`DELETE FROM monitor_state WHERE monitor_id=${monitorId()} AND key=${windowKey}`;
-    await db`DELETE FROM monitor_state WHERE monitor_id=${monitorId()} AND key=${collectionProgressKey(window.roundId)}`;
-  });
-  return { ...collected, ...result, outcome: result.reviewed || result.failed ? "needs_review" : "completed", complete: true, pushed: await flushResetPushes(), pending: 0, verifiedAt: started.toISOString() };
+  return result.complete ? { ...result, pushed: await flushResetPushes() } : result;
+
+  async function runWindow() {
+    await touchWatermarks({ lastAttemptAt: new Date().toISOString(), windowStartedAt: started.toISOString() });
+    const collected = await collectPosts({ startedAt: started, roundId: window.roundId, resume: saved !== null, resumeMonitorFailure: true });
+    if (!collected.collectionComplete) return { ...collected, outcome: "partial", complete: false, reason: "page_limit", processed: 0, failed: 0, groups: 0, modelCalls: 0, reviewed: 0, schemaFailures: 0, pushed: 0, pending: await pendingPosts() };
+    await resumeFailedPosts();
+    const recognized = await processPending(undefined, { resumeMonitorFailure: true });
+    const pending = await pendingPosts();
+    if (pending) throw new Error(`Monitor round incomplete: ${pending} posts pending or failed`);
+    await sql.begin(async db => {
+      await setState(cursorKey(), { checkpointVersion: 2, scannedThrough: started.toISOString() }, db);
+      await touchWatermarks({ lastVerifiedAt: started.toISOString() }, db);
+      await db`DELETE FROM monitor_state WHERE monitor_id=${monitorId()} AND key=${windowKey}`;
+      await db`DELETE FROM monitor_state WHERE monitor_id=${monitorId()} AND key=${collectionProgressKey(window.roundId)}`;
+    });
+    return { ...collected, ...recognized, outcome: recognized.reviewed || recognized.failed ? "needs_review" : "completed", complete: true, pushed: 0, pending: 0, verifiedAt: started.toISOString() };
+  }
 }

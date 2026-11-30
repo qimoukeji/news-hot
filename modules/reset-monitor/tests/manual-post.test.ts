@@ -31,7 +31,7 @@ for (const definition of definitions) test(`${definition.monitorId}: manual post
   await sql`INSERT INTO monitor_state(monitor_id,key,value) VALUES(${definition.monitorId},'watermark:test','{"scan":"unchanged"}'::jsonb)`;
   const states = await sql`SELECT monitor_id,key,value FROM monitor_state ORDER BY monitor_id,key`;
   const receipts = await sql`SELECT id FROM receipts ORDER BY id`;
-  const notifications = await sql`SELECT id FROM monitor_webhook_notifications ORDER BY id`;
+  const notifications = await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:') ORDER BY key`;
   const post = await createMonitorPost(body(definition), "manual-admin");
   assert.equal(post.id, "1234567890"); assert.equal(post.processingStatus, "processed"); assert.equal(post.filteredOut, false);
   assert.equal(post.publishedAt, "2026-10-20T08:00:00.000Z"); assert.equal(post.actionCount, 0); assert.deepEqual(post.events, []);
@@ -43,7 +43,7 @@ for (const definition of definitions) test(`${definition.monitorId}: manual post
   assert.equal((await listMonitorPosts()).rows[0]!.id, post.id);
   assert.deepEqual(await sql`SELECT monitor_id,key,value FROM monitor_state ORDER BY monitor_id,key`, states);
   assert.deepEqual(await sql`SELECT id FROM receipts ORDER BY id`, receipts);
-  assert.deepEqual(await sql`SELECT id FROM monitor_webhook_notifications ORDER BY id`, notifications);
+  assert.deepEqual(await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:') ORDER BY key`, notifications);
   const audit = await sql`SELECT actor,action,before,after FROM audit_log`;
   assert.equal(audit[0]!.actor, "manual-admin"); assert.equal(audit[0]!.action, `${definition.names.auditActionPrefix}.create-post`);
   assert.equal(JSON.stringify(audit).includes(body(definition).text), false);

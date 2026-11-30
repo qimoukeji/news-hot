@@ -3,8 +3,8 @@
 // 1. A logical request has a stable key bound to task, input revision, provider, model, prompt and config.
 // 2. Before calling, a placeholder row and an attempt row are persisted; budgets count attempts.
 // 3. The raw response is saved before any business write; recovery reuses a received response.
-// 4. Monitor attempts retain unknown billing outcomes; model processing never buys them again.
-//    Only definite failures can resume under one key. Other callers retain operations/recover.ts.
+// 4. Scheduled monitor recovery links new receipts to uncertain or unusable attempts.
+//    Definite refusals can resume under one key. Other callers retain operations/recover.ts.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sql, type Sql, type Db } from "../db.ts";
 import { sha256, stableJson } from "../lib/ids.ts";
@@ -87,6 +87,8 @@ export interface ReceiptRequest {
   attemptTag?: string;
   /** A resumed model operation may retry definite failures under the same persisted key. */
   retryFailed?: boolean;
+  /** A scheduled monitor round may retry refusals or replace an uncertain or unusable receipt. */
+  resumeMonitorFailure?: boolean;
 }
 
 export interface ReceiptResult {
@@ -151,6 +153,7 @@ interface ReceiptRow {
   id: number;
   status: string;
   response: unknown;
+  has_response: boolean;
   created_at: Date;
   updated_at: Date;
   attempts: number;
@@ -207,13 +210,28 @@ export async function paidRequest(req: ReceiptRequest, call: () => Promise<CallO
 }
 
 async function runPaidRequest(database: Sql, req: ReceiptRequest, call: () => Promise<CallOutcome>): Promise<ReceiptResult> {
-  const logicalKey = logicalKeyFor(req);
-
   const claimed = await database.begin(async (tx) => {
     // Serialise budget checks per service so concurrent workers cannot overshoot.
     await tx`SELECT pg_advisory_xact_lock(hashtext(${"budget:" + req.service}))`;
-    const [existing] = await tx<ReceiptRow[]>`
-      SELECT id, status, response, created_at, updated_at, attempts, error FROM receipts WHERE logical_key = ${logicalKey} FOR UPDATE`;
+    let logicalKey = logicalKeyFor(req), summary = req.requestSummary ?? {};
+    const findReceipt = async () => (await tx<ReceiptRow[]>`
+      SELECT id, status, response, response IS NOT NULL AS has_response, created_at, updated_at, attempts, error
+      FROM receipts WHERE logical_key = ${logicalKey} FOR UPDATE`)[0];
+    let existing = await findReceipt();
+    if (req.resumeMonitorFailure) {
+      while (existing) {
+        if (existing.status === "pending" && Date.now() - existing.updated_at.getTime() >= PENDING_STALE_MS) {
+          await markUnknown(tx, existing.id, "placeholder went stale without a recorded result", true);
+          existing.status = "unknown";
+        }
+        if (existing.status !== "failed" && existing.status !== "unknown") break;
+        const priorOutcome = await tx`SELECT 1 FROM receipt_attempts WHERE receipt_id = ${existing.id} AND status IN ('unknown', 'received') LIMIT 1`;
+        if (existing.status === "failed" && !existing.has_response && !priorOutcome.length) break;
+        summary = { ...req.requestSummary, replacesReceiptId: existing.id };
+        logicalKey = logicalKeyFor({ ...req, attemptTag: `after:${existing.id}` });
+        existing = await findReceipt();
+      }
+    }
     if (existing?.status === "received" || existing?.status === "completed") return { kind: "reuse" as const, row: existing };
     // Finish business writes from saved answers during shutdown, but never reserve or send the
     // next paid page/batch. An answer already in flight still saves below, without this check.
@@ -231,7 +249,7 @@ async function runPaidRequest(database: Sql, req: ReceiptRequest, call: () => Pr
       }
       if (isMonitorRequest(req.purpose)) {
         if (existing.status === "unknown") await tx`UPDATE receipts SET status = 'failed', updated_at = now() WHERE id = ${existing.id}`;
-        if (!req.retryFailed) return { kind: "failed" as const, row: existing };
+        if (!req.retryFailed && !req.resumeMonitorFailure) return { kind: "failed" as const, row: existing };
       }
       if (existing.status === "unknown") return { kind: "unknown" as const, row: existing };
       // failed: the provider did not take the request, or its answer was unusable; a new attempt is allowed.
@@ -245,7 +263,7 @@ async function runPaidRequest(database: Sql, req: ReceiptRequest, call: () => Pr
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO receipts (logical_key, service, model, purpose, subject, status, request, attempts)
       VALUES (${logicalKey}, ${req.service}, ${req.model ?? null}, ${req.purpose}, ${req.subject ?? null}, 'pending',
-              ${tx.json((req.requestSummary ?? {}) as never)}, 1)
+              ${tx.json(summary as never)}, 1)
       RETURNING id`;
     const attemptId = await startAttempt(tx, row!.id, 1, req);
     return { kind: "call" as const, id: row!.id, attemptId, attempt: 1 };
@@ -268,7 +286,7 @@ async function runPaidRequest(database: Sql, req: ReceiptRequest, call: () => Pr
     const notAccepted = error instanceof ProviderRejectedError || error instanceof ProviderNotSentError;
     const status = notAccepted ? "failed" : "unknown";
     const receiptStatus = isMonitorRequest(req.purpose) ? "failed" : status;
-    // "unknown": the request may have reached the provider (timeout, reset): do not re-send automatically.
+    // "unknown": the request may have reached the provider (timeout, reset). Preserve its attempt.
     const message = (notAccepted ? error.message : String(error)).slice(0, 2000);
     await database.begin(async (tx) => {
       await tx`UPDATE receipts SET status = ${receiptStatus}, error = ${message}, updated_at = now() WHERE id = ${receiptId}`;

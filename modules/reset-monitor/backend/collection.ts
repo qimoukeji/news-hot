@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql, type Db } from "@aihot/backend/db";
 import { shutdownSignal } from "@aihot/backend/lib/shutdown";
-import { completeReceipt, ProviderRejectedError, ReceiptBusyError, ReceiptFailedError, ReceiptUnknownError } from "@aihot/backend/providers/receipts";
+import { completeReceipt, ProviderRejectedError, ReceiptBusyError, ReceiptFailedError, ReceiptUnknownError, rejectReceivedResponse } from "@aihot/backend/providers/receipts";
 import { JobRunError } from "@aihot/backend/jobs/queue";
 import { monitor, monitorId, isAuthor, purpose } from "./context.ts";
 import { collectorName, cursorKey, watermarksKey } from "../config.ts";
@@ -32,7 +32,7 @@ interface AuthorProgress {
   handle: string; lower: number; query: string; cursor: string | null; visited: string[]; complete: boolean;
   replacesReceiptId?: number; failure?: SearchFailure;
 }
-interface CollectionProgress { startedAt: string; authors: AuthorProgress[]; pages: number }
+interface CollectionProgress { startedAt: string; authors: AuthorProgress[]; pages: number; contextComplete?: boolean }
 export const collectionProgressKey = (roundId: string) => `collection:progress:${collectorName()}:${roundId}`;
 const keyForMissing = (id: string) => `context:missing:${collectorName()}:${id}`;
 // A malformed ancestry chain must not consume the provider budget without a finite bound.
@@ -53,7 +53,7 @@ function validatePost(post: Tweet) {
 }
 
 /** Parse and persist all returned candidates before following ancestry or invoking any model. */
-export async function collectPosts(opts: { startedAt?: Date; roundId?: string; resume?: boolean; historicalLower?: number } = {}): Promise<CollectionResult> {
+export async function collectPosts(opts: { startedAt?: Date; roundId?: string; resume?: boolean; historicalLower?: number; resumeMonitorFailure?: boolean } = {}): Promise<CollectionResult> {
   const result: CollectionResult = { stored: 0, pages: 0, returned: 0, embedded: 0, contextFetched: 0, contextOnly: 0, issues: 0, contextLimitReached: false,
     paidPages: 0, reusedPages: 0, windowPages: 0, collectionComplete: false, pageLimitReached: false, searchFailures: [] };
   if (process.env.COLLECT_ENABLED !== "true") return result;
@@ -138,7 +138,7 @@ export async function collectPosts(opts: { startedAt?: Date; roundId?: string; r
     }
   }
   for (const author of progress.authors) {
-    if (author.failure?.recovery === "manual") { result.searchFailures.push(author.failure); continue; }
+    if (author.failure?.recovery === "manual" && !opts.resumeMonitorFailure) { result.searchFailures.push(author.failure); continue; }
     while (!author.complete) {
       shutdownSignal.signal.throwIfAborted();
       if (maxPagesPerRun !== undefined && result.paidPages >= maxPagesPerRun) {
@@ -149,12 +149,26 @@ export async function collectPosts(opts: { startedAt?: Date; roundId?: string; r
       let response;
       try {
         response = await searchTweets(author.query, { purpose: purpose("scan"), subject: `x:${author.handle.toLowerCase()}`,
-          window: roundId, cursor: author.cursor, resume: opts.resume, replacesReceiptId: author.replacesReceiptId,
+          window: roundId, cursor: author.cursor, resume: opts.resume, replacesReceiptId: author.replacesReceiptId, resumeMonitorFailure: opts.resumeMonitorFailure,
           onAttempt: () => { result.paidPages++; } });
+        for (const post of response.tweets) {
+          validatePost(post);
+          const at = Date.parse(post.tweet_created_at);
+          const tolerance = historical ? 1000 : 0;
+          if (authorKey(post.user.screen_name) !== authorKey(author.handle) || at < author.lower - tolerance || at > started.getTime() + tolerance) {
+            throw new Error(`Collector returned post ${post.id_str} outside the requested author or window`);
+          }
+        }
+        if (response.nextCursor && author.visited.includes(response.nextCursor)) throw new Error("Collection returned a repeated page cursor; coverage remains incomplete");
       } catch (error) {
         shutdownSignal.signal.throwIfAborted();
+        if (response && opts.resumeMonitorFailure && error instanceof Error) {
+          await rejectReceivedResponse(response.receiptId, error.message);
+          error = new ReceiptFailedError(response.receiptId, error.message, { cause: error });
+        }
         const failure = await searchFailure(error, author.handle);
         if (!failure) throw error;
+        if (opts.resumeMonitorFailure) failure.recovery = "next_scan";
         if (historical && failure.billingUnknown) failure.recovery = "manual";
         author.failure = failure;
         if (failure.reason === "network_unknown") author.replacesReceiptId = failure.receiptId;
@@ -165,17 +179,10 @@ export async function collectPosts(opts: { startedAt?: Date; roundId?: string; r
       result.pages++; result.returned += response.tweets.length;
       if (response.reused) result.reusedPages++;
       for (const post of response.tweets) {
-        validatePost(post);
         const publishedAt = Date.parse(post.tweet_created_at);
-        if (historical && authorKey(post.user.screen_name) === authorKey(author.handle)
-          && publishedAt >= author.lower - 1000 && publishedAt <= started.getTime() + 1000
-          && (publishedAt < author.lower || publishedAt > started.getTime())) continue;
-        if (authorKey(post.user.screen_name) !== authorKey(author.handle)
-          || Date.parse(post.tweet_created_at) < author.lower || Date.parse(post.tweet_created_at) > started.getTime())
-          throw new Error(`Collector returned post ${post.id_str} outside the requested author or window`);
+        if (historical && (publishedAt < author.lower || publishedAt > started.getTime())) continue;
         await save(post, response.receiptId);
       }
-      if (response.nextCursor && author.visited.includes(response.nextCursor)) throw new Error("Collection returned a repeated page cursor; coverage remains incomplete");
       author.cursor = response.nextCursor;
       author.complete = !response.nextCursor;
       delete author.failure;
@@ -188,7 +195,13 @@ export async function collectPosts(opts: { startedAt?: Date; roundId?: string; r
   }
   if (result.searchFailures.length) throw new CollectionIncompleteError(result);
   result.collectionComplete = true;
-  await fillContext();
+  if (!progress.contextComplete) {
+    await fillContext();
+    if (opts.resumeMonitorFailure) {
+      progress.contextComplete = true;
+      await saveProgress();
+    }
+  }
   const final = await loadActionInput();
   result.issues = buildThreadGroups(final.posts, monitor().authors.map(author => author.handle)).reduce((count, group) => count + group.issues.length, 0);
   await sql`INSERT INTO monitor_state(monitor_id,key,value) VALUES(${monitorId()},${watermarksKey()},${sql.json({lastCollectedAt:started.toISOString()})})
@@ -226,7 +239,7 @@ export async function collectPosts(opts: { startedAt?: Date; roundId?: string; r
         if (await state(keyForMissing(ancestorId))) continue;
         if (requested >= MAX_CONTEXT_LOOKUPS) { result.contextLimitReached = true; continue; }
         requested++;
-        const lookup = await lookupTweets([ancestorId], {purpose:purpose("context"),subject:`x:${ancestorId}`});
+        const lookup = await lookupTweets([ancestorId], {purpose:purpose("context"),subject:`x:${ancestorId}`,resumeMonitorFailure:opts.resumeMonitorFailure});
         result.contextFetched += lookup.tweets.length;
         for (const post of lookup.tweets) await save(post, lookup.receiptById[post.id_str]);
         await sql.begin(async tx => {
@@ -241,7 +254,7 @@ export async function collectPosts(opts: { startedAt?: Date; roundId?: string; r
   }
 }
 
-/** Only search transport losses get a fresh request on the next task; raw received answers are retained. */
+/** Describe the underlying search failure without passing provider response bodies to job statistics. */
 async function searchFailure(error: unknown, author: string): Promise<SearchFailure | null> {
   if (error instanceof ProviderRejectedError) return { author, receiptId: error.receiptId, httpStatus: error.status ?? undefined, billingUnknown: false,
     reason: "http_rejected", recovery: error.retryable ? "next_scan" : "manual" };

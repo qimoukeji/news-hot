@@ -42,7 +42,7 @@ DOCKER
 printf '#!/usr/bin/env bash\nexit 0\n' > "$temp/bin/curl"
 chmod +x "$temp/bin/"*
 export PATH="$temp/bin:$PATH" TEST_APP_ID=$app_id
-export COLLECT_ENABLED=false MODEL_CALLS_ENABLED=false WEBHOOK_PUSH_ENABLED=false INDEXNOW_SUBMIT_ENABLED=false
+export COLLECT_ENABLED=false MODEL_CALLS_ENABLED=false RESEND_PUSH_ENABLED=false TELEGRAM_PUSH_ENABLED=false INDEXNOW_SUBMIT_ENABLED=false
 export FEISHU_CONTENT_PUSH_ENABLED=false FEISHU_INTERNAL_ENABLED=false SERVERCHAN_ENABLED=false
 
 fixture() {
@@ -81,24 +81,24 @@ grep -q ' restart api web$' "$TEST_LOG"
 ! grep -Eq ' (up|restart) .*worker' "$TEST_LOG"
 echo 'PASS: import verifies and restarts API/web without starting worker'
 
-fixture webhook_import
-export WEBHOOK_PUSH_ENABLED=true
-if run_import; then echo 'Enabled Webhook push permitted import' >&2; exit 1; fi
+fixture resend_import
+export RESEND_PUSH_ENABLED=true
+if run_import; then echo 'Enabled Resend push permitted import' >&2; exit 1; fi
 ! grep -q ' up -d db' "$TEST_LOG"
 [[ ! -e $root/shared/initialized ]]
-echo 'PASS: enabled Webhook push stops import before database start'
+echo 'PASS: enabled Resend push stops import before database start'
 
 mkdir -p "$root/releases/$sha"
 cp -R "$source/". "$root/releases/$sha/"
 cp "$bundle/release.json" "$root/releases/$sha/release.json"
 : > "$TEST_LOG"
 if bash "$temp/tools/rehearse.sh" "$sha" "$root/source.dump" "$root/files.tar.gz" "$root/source-audit.json" > "$root/output" 2>&1; then
-  echo 'Enabled Webhook push permitted rehearsal' >&2; exit 1
+  echo 'Enabled Resend push permitted rehearsal' >&2; exit 1
 fi
 ! grep -q ' up -d db' "$TEST_LOG"
-echo 'PASS: enabled Webhook push stops rehearsal before database start'
+echo 'PASS: enabled Resend push stops rehearsal before database start'
 fixture serverchan_import
-export WEBHOOK_PUSH_ENABLED=false SERVERCHAN_ENABLED=true
+export RESEND_PUSH_ENABLED=false TELEGRAM_PUSH_ENABLED=false SERVERCHAN_ENABLED=true
 if run_import; then echo 'Enabled ServerChan push permitted import' >&2; exit 1; fi
 ! grep -q ' up -d db' "$TEST_LOG"
 [[ ! -e $root/shared/initialized ]]

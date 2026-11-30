@@ -28,7 +28,7 @@ function inventoryDb(input: LegacyTimeInput): Db {
       assert.equal(typeof prefix, "string");
       return [...ids ?? []].map(id => ({ key: `${prefix}${id}` }));
     }
-    if (query.startsWith("SELECT * FROM monitor_state") || query.startsWith("SELECT * FROM monitor_webhook_")
+    if (query.startsWith("SELECT * FROM monitor_state") || query.startsWith("SELECT key AS id,value")
       || query.startsWith("SELECT d.id,d.status,n.monitor_id,n.event_id,n.revision")
       || query.startsWith("SELECT monitor_id,key FROM monitor_state") || query.startsWith("SELECT platforms,count(*)")
       || query.startsWith("SELECT monitor_id,id FROM monitor_event_records") || query.startsWith("SELECT key,value,updated_at FROM settings")) return [];
@@ -38,7 +38,7 @@ function inventoryDb(input: LegacyTimeInput): Db {
 }
 
 const cli = (...args: string[]) => spawnSync(process.execPath, ["modules/reset-monitor/scripts/scope-cutover.ts", ...args],
-  { encoding: "utf8", env: { ...process.env, COLLECT_ENABLED: "false", MODEL_CALLS_ENABLED: "false", WEBHOOK_PUSH_ENABLED: "false",
+  { encoding: "utf8", env: { ...process.env, COLLECT_ENABLED: "false", MODEL_CALLS_ENABLED: "false", RESEND_PUSH_ENABLED: "false", TELEGRAM_PUSH_ENABLED: "false",
     SERVERCHAN_ENABLED: "false", INDEXNOW_SUBMIT_ENABLED: "false", FEISHU_CONTENT_PUSH_ENABLED: "false", FEISHU_INTERNAL_ENABLED: "false" }, windowsHide: true });
 
 test("scope/time apply requires stopped writers and a complete backup before connecting to the target", () => {

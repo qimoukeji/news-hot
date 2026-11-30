@@ -11,7 +11,7 @@ import { loadActionInput, rowVersion } from "../backend/action-store.ts";
 import { inMonitor, type ResetMonitorBackendDefinition } from "../backend/context.ts";
 import { editorialStatus, saveEditorialState } from "../backend/event-editorial.ts";
 import { defaultScopeLabel, fixedScopeNote, hasCustomScopeNote, scopeForWrite } from "../backend/scope-labels.ts";
-import { loadWebhookBaselines, readyEvent, replaceWebhookFingerprint } from "../backend/webhook-events.ts";
+import { loadAlertBaselines, readyEvent, replaceAlertFingerprint } from "../backend/alert-events.ts";
 import { verifyActionBackup } from "../backend/backup.ts";
 
 const reviewFields = {
@@ -42,7 +42,7 @@ async function snapshot(db: Db, definitions: readonly ResetMonitorBackendDefinit
   const monitors = [];
   for (const definition of definitions) monitors.push(await inMonitor(definition, async () => {
     const input = await loadActionInput(db);
-    const baselines = definition.publicV2 ? await loadWebhookBaselines(db) : null;
+    const baselines = definition.publicV2 ? await loadAlertBaselines(db) : null;
     const rebase = new Map<string, string>();
     const unpublished = [];
     if (baselines) for (const row of input.events) {
@@ -96,12 +96,12 @@ export async function inventoryScopeLabels(db: Db, definitions = RESET_MONITOR_B
 export async function applyScopeLabels(db: Db, value: unknown, definitions = RESET_MONITOR_BACKENDS, now = Date.now()) {
   const review = reviewSchema.parse(value);
   await db`SET LOCAL lock_timeout='5s'`;
-  await db`LOCK TABLE monitor_event_records,monitor_event_actions,monitor_source_posts,monitor_state,monitor_webhook_deliveries IN SHARE ROW EXCLUSIVE MODE`;
+  await db`LOCK TABLE monitor_event_records,monitor_event_actions,monitor_source_posts,monitor_state IN SHARE ROW EXCLUSIVE MODE`;
   const { fingerprint, monitors } = await snapshot(db, definitions, now);
   if (fingerprint !== review.fingerprint) throw new Conflict("范围数据已变化，请重新盘点");
-  const [pending] = await db`SELECT 1 FROM monitor_webhook_deliveries WHERE status IN ('pending','sending') LIMIT 1`;
-  if (pending) throw new Conflict("先处理待发或发送中的 Webhook");
-  if (monitors.some(({ unpublished }) => unpublished.length)) throw new Conflict("先处理尚未发布的 Webhook 变更");
+  const [pending] = await db`SELECT 1 FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:') AND value->>'status' IN ('pending','sending') LIMIT 1`;
+  if (pending) throw new Conflict("先处理待发或发送中的 通知");
+  if (monitors.some(({ unpublished }) => unpublished.length)) throw new Conflict("先处理尚未发布的 通知 变更");
   const byId = new Map(review.selected.map(row => [keyOf(row.monitorId, row.id), row]));
   const expected = monitors.flatMap(({ definition, input }) =>
     input.events.filter(event => needsReview(event.scope)).map(event => keyOf(definition.monitorId, event.id)));
@@ -153,10 +153,10 @@ export async function applyScopeLabels(db: Db, value: unknown, definitions = RES
       const before = rebase.get(row.id);
       if (before) {
         const event = readyEvent(row, input, now);
-        if (!event) throw new Error(`回填后无法重算事件 ${row.id} 的 Webhook 基线`);
+        if (!event) throw new Error(`回填后无法重算事件 ${row.id} 的 通知 基线`);
         const fingerprint = fingerprintOf(event);
         if (before !== fingerprint) {
-          await replaceWebhookFingerprint(db, row.id, fingerprint);
+          await replaceAlertFingerprint(db, row.id, fingerprint);
           rebased++;
         }
       }

@@ -8,13 +8,12 @@ import { Conflict } from "@aihot/backend/audit";
 import { shutdownSignal } from "@aihot/backend/lib/shutdown";
 import { monitor, monitorId, purpose } from "./context.ts";
 import { loadActionInput, lockActionRecords, rowVersion } from "./action-store.ts";
-import { translated, languages, reduceEvent, type EditorialText, type ActionInput } from "../actions.ts";
+import { translated, languages, type EditorialText, type ActionInput } from "../actions.ts";
 import { actionTextSchema } from "./recognize.ts";
 import { enqueuePublicV2 } from "./public-v2-work.ts";
 import { processEventOverviews } from "./event-overview.ts";
 import { editorialStatus, saveEditorialState } from "./event-editorial.ts";
-import { refreshWebhookBaseline } from "./webhook-events.ts";
-import { scopeReadyForPublication } from "./scope-labels.ts";
+import { lockAlertMonitor, readyEvent, refreshAlertBaseline } from "./alert-events.ts";
 
 export const publicV2GenerationVersion = "reset-monitor-editorial-2026-10-28.5";
 export const generatedPublicV2Schema = z.strictObject({ title: actionTextSchema.nullable(), summary: actionTextSchema.nullable(), note: actionTextSchema.nullable() });
@@ -74,15 +73,14 @@ export async function translatePublicV2Pending() {
           : work.kind === "action" ? "id,event_id,sequence,action,invalidates_event,title,summary,time,sources,created_at,updated_at" : "id,type,title,summary,scope,withdrawn,created_at,updated_at";
         const [latest] = await db`SELECT ${db.unsafe(columns)} FROM ${db(tables[work.kind])} WHERE monitor_id=${monitorId()} AND id=${work.row.id} FOR UPDATE`;
         if (!latest || rowVersion(latest) !== work.version) throw new Conflict("Editorial content changed while translating");
-        const before = work.kind !== "post" ? await loadActionInput(db) : null;
-        const beforeEvent = work.kind === "event" ? before!.events.find(row => row.id === work.row.id) : null;
-        const reducedBefore = beforeEvent ? reduceEvent(beforeEvent, before!) : null;
-        const publishedBefore = !!reducedBefore && !beforeEvent!.withdrawn && scopeReadyForPublication(reducedBefore.scope)
-          && reducedBefore.actions.every(({ action }) => !action.sources.length || translated(action.title) && (!action.summary || translated(action.summary)));
-        const bindings = before?.events.filter(row => work.eventIds.includes(row.id)).flatMap(row => {
+        if (work.eventIds.length) await lockAlertMonitor(db);
+        const before = work.eventIds.length ? await loadActionInput(db) : null;
+        const affected = before?.events.filter(row => work.eventIds.includes(row.id)) ?? [];
+        const publishedBefore = new Set(before ? affected.filter(row => readyEvent(row, before)).map(row => row.id) : []);
+        const bindings = before ? affected.flatMap(row => {
           const status = editorialStatus(row, before);
           return status ? [{ id: row.id, status }] : [];
-        }) ?? [];
+        }) : [];
         if (work.kind !== "event") {
           await db`UPDATE ${db(tables[work.kind])} SET title=${response.data.title ? db.json(response.data.title) : null},summary=${response.data.summary ? db.json(response.data.summary) : null},updated_at=clock_timestamp()
             WHERE monitor_id=${monitorId()} AND id=${work.row.id}`;
@@ -101,8 +99,8 @@ export async function translatePublicV2Pending() {
             await saveEditorialState(db, event, fresh, status);
           }
         }
-        if (publishedBefore) await refreshWebhookBaseline(db, work.row.id);
-        else await enqueuePublicV2(db, work.eventIds);
+        for (const id of publishedBefore) await refreshAlertBaseline(db, id);
+        await enqueuePublicV2(db, work.eventIds.filter(id => !publishedBefore.has(id)));
       });
       enriched++;
     } catch (error) {

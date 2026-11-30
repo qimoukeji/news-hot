@@ -86,6 +86,20 @@ test("a lookup transport refusal fails the round instead of marking the parent m
   assert.equal(cursor.value.scannedThrough,since);
 });
 
+test("a scheduled round retries a parent's rejected lookup without repeating the search", async () => {
+  pages = [[tweet("101", 1, { is_reply: true, in_reply_to_status_id_str: "90" })]];
+  lookupStatus = 401;
+  const collect = () => inMonitor(definition, () => collectPosts({ startedAt, roundId: "context-retry", resumeMonitorFailure: true }));
+  await assert.rejects(collect(), /HTTP 401/);
+  lookupStatus = 200;
+  parents = [tweet("90", 0, { tweet_created_at: "2026-10-27T23:00:00Z" })];
+  assert.equal((await collect()).contextFetched, 1);
+  assert.equal(calls.filter(url => url.pathname === "/twitter/search").length, 1);
+  assert.equal(lookupCalls().length, 2);
+  const [receipt] = await sql`SELECT status,attempts FROM receipts WHERE purpose='monitor.context'`;
+  assert.deepEqual(receipt, { status: "completed", attempts: 2 });
+});
+
 test("returned reply categories are accepted without local reclassification while identity violations fail explicitly",async()=>{
   pages=[[tweet("101",1,{is_reply:true,in_reply_to_status_id_str:null,in_reply_to_screen_name:null})]];
   const result=await run();assert.equal(result.stored,1);assert.equal((await input()).posts[0].processing_status,"pending");

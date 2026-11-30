@@ -42,7 +42,7 @@ export async function relevantFacts(group: ThreadGroup, saved: ActionInput): Pro
 }
 
 /** Pending work stores revisions only. Originals remain exclusively in the source-post records. */
-export async function processPending(limit = Infinity): Promise<{ processed: number; failed: number; groups: number; modelCalls: number; reviewed: number; schemaFailures: number }> {
+export async function processPending(limit = Infinity, { resumeMonitorFailure = false } = {}): Promise<{ processed: number; failed: number; groups: number; modelCalls: number; reviewed: number; schemaFailures: number }> {
   const result = { processed: 0, failed: 0, groups: 0, modelCalls: 0, reviewed: 0, schemaFailures: 0 };
   if (!config.modelCallsEnabled || process.env.COLLECT_ENABLED !== "true") return result;
   const works = await sql<{ key: string; value: Work }[]>`SELECT key,value FROM monitor_state WHERE monitor_id=${monitorId()} AND key LIKE 'recognition:pending:%' ORDER BY key`;
@@ -99,7 +99,7 @@ export async function processPending(limit = Infinity): Promise<{ processed: num
     let recognition: ThreadRecognition | undefined;
     const [attempt] = await sql<{ id: number }[]>`SELECT coalesce(max(id),0)::bigint AS id FROM receipt_attempts`;
     try {
-      recognition = await recognizeThread(input, key.slice("recognition:pending:".length));
+      recognition = await recognizeThread(input, key.slice("recognition:pending:".length), resumeMonitorFailure);
       if (!recognition.reused) result.modelCalls++;
       await applyRecognitionGroup(group.targets, group.context, baseline, recognition);
       result.groups++; result.processed += recognition.posts.length;
@@ -131,7 +131,8 @@ export async function processPending(limit = Infinity): Promise<{ processed: num
         });
         await removeWork(key); return;
       }
-      if (recognition) throw error; // Database failure: reuse the received answer and exact work revisions.
+      // Scheduled retries keep the targets and exact work revisions. A received answer can be reused.
+      if (recognition || resumeMonitorFailure) throw error;
       let marked = 0;
       await sql.begin(async db => {
         await lockActionRecords(db, [], [], group.targets.map(post => post.id));

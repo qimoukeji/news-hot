@@ -18,7 +18,7 @@ for (const directory of [".data/local-preview/reset-monitor-postgres/clients", "
   const absolute = path.resolve(directory);
   if (existsSync(path.join(absolute, process.platform === "win32" ? "pg_restore.exe" : "pg_restore"))) process.env.PATH = `${absolute}${path.delimiter}${process.env.PATH ?? ""}`;
 }
-Object.assign(process.env, { COLLECT_ENABLED: "false", MODEL_CALLS_ENABLED: "false", WEBHOOK_PUSH_ENABLED: "false", FEISHU_CONTENT_PUSH_ENABLED: "false", FEISHU_INTERNAL_ENABLED: "false", INDEXNOW_SUBMIT_ENABLED: "false" });
+Object.assign(process.env, { COLLECT_ENABLED: "false", MODEL_CALLS_ENABLED: "false", RESEND_PUSH_ENABLED: "false", TELEGRAM_PUSH_ENABLED: "false", FEISHU_CONTENT_PUSH_ENABLED: "false", FEISHU_INTERNAL_ENABLED: "false", INDEXNOW_SUBMIT_ENABLED: "false" });
 after(async () => { process.env.PATH = originalPath; await closeDb(); });
 const at = "2026-10-10T12:00:00.000Z", text = "We reset usage.", account = "thsottiaux";
 type Recognition = NonNullable<Extract<OfflineBundle["sources"][number], { status: "observed" }>["recognition"]>;
@@ -38,10 +38,9 @@ test("offline bundles reject duplicate identifiers, mismatched X authors and mis
   assert.throws(() => offlineBundleSchema.parse({ ...bundle, sources: [{ ...source, id: "102" }] }), /Source URL/);
 });
 
-test("offline rebuilding clears only reviewed tables atomically, preserves subscriptions and costs, then resumes without extra receipts", async () => {
+test("offline rebuilding clears only reviewed tables atomically, preserves costs and audit, then resumes without extra receipts", async () => {
   const scratch = await mkdtemp(path.join(process.env.AIHOT_DATA_DIR ?? tmpdir(), "offline-import-")), backup = path.join(scratch, "before.dump"), evidencePath = path.join(scratch, "evidence.json");
   await writeFile(evidencePath, JSON.stringify({ origin: "browser", text }));
-  await sql`INSERT INTO monitor_webhook_subscriptions(id,name,url,platforms,secret) VALUES('10000000-0000-4000-8000-000000000001','Preserved subscription','https://example.test/hook',ARRAY['codex'],'synthetic')`;
   await sql`INSERT INTO audit_log(actor,action,subject) VALUES('test','preserve','offline-test')`;
   await sql`INSERT INTO receipts(logical_key,service,purpose,subject,status,response) VALUES('offline-preserved-receipt','synthetic','synthetic','synthetic','completed','{}'::jsonb)`;
   await sql`INSERT INTO monitor_state(monitor_id,key,value) VALUES('codex','old-state','{}'::jsonb)`;
@@ -60,7 +59,7 @@ test("offline rebuilding clears only reviewed tables atomically, preserves subsc
   await clearOfflineMonitor(options);
   const cleared = await offlineSnapshot();
   for (const row of cleared.tables) {
-    if (["receipts", "audit_log", "monitor_webhook_subscriptions"].includes(row.table)) assert.deepEqual(row, preview.tables.find(before => before.table === row.table));
+    if (["receipts", "audit_log"].includes(row.table)) assert.deepEqual(row, preview.tables.find(before => before.table === row.table));
     else assert.equal(row.count, 0);
   }
   const bundle: OfflineBundle = { version: 1, capturedAt: at, sources: [
@@ -115,8 +114,8 @@ test("offline rebuilding clears only reviewed tables atomically, preserves subsc
     await finishOfflineImport({ ...finishPlan, workerStopped: true });
     const [pending] = await sql`SELECT count(*)::int AS count FROM monitor_state WHERE key LIKE 'public_v2:pending:%' OR key LIKE '%cursor%'`;
     assert.equal(pending!.count, 0);
-    const [notifications] = await sql`SELECT (SELECT count(*) FROM monitor_webhook_notifications)::int AS notifications,(SELECT count(*) FROM monitor_webhook_deliveries)::int AS deliveries`;
-    assert.deepEqual(notifications, { notifications: 0, deliveries: 0 });
+    const [notifications] = await sql`SELECT count(*)::int AS deliveries FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`;
+    assert.deepEqual(notifications, { deliveries: 0 });
   } finally { mock.restoreAll(); }
 });
 

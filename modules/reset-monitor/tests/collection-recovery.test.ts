@@ -16,7 +16,7 @@ import { monitorTick } from "../backend/scan.ts";
 import { runStatistics } from "@aihot/backend/admin/run-statistics";
 
 const since = "2026-10-28T00:00:00.000Z", started = Date.parse("2026-10-29T08:00:00Z");
-let mode: "loss" | "ok" | "invalid_json" | "invalid_schema" | "refused" | "valve" = "loss";
+let mode: "loss" | "ok" | "invalid_json" | "invalid_schema" | "invalid_null" | "refused" | "valve" = "loss";
 let calls: Array<{ author: string; cursor: string | null }> = [];
 const server = http.createServer((req, res) => {
   const url = new URL(req.url!, "http://localhost"), query = url.searchParams.get("query")!;
@@ -30,6 +30,7 @@ const server = http.createServer((req, res) => {
     if (mode === "refused") { res.writeHead(401); res.end('{}'); return; }
     if (mode === "invalid_json") { res.end("not JSON"); return; }
     if (mode === "invalid_schema") { res.end('{"tweets":[{"malformed":true}]}'); return; }
+    if (mode === "invalid_null") { res.end("null"); return; }
   }
   const id = author === "officiala" ? cursor ? "102" : "101" : "103";
   const hasMore = author === "officiala" && !cursor;
@@ -108,15 +109,24 @@ for (const provider of ["socialdata", "twitterapi_io"]) for (const baseDef of [c
 }
 
 for (const provider of ["socialdata", "twitterapi_io"]) {
-  for (const invalid of ["invalid_json", "invalid_schema", "refused"] as const) test(`${provider}: ${invalid} is saved for review and never repurchased`, async () => {
+  for (const invalid of ["invalid_json", "invalid_schema", "invalid_null", "refused"] as const) test(`${provider}: ${invalid} retries only the failed page`, async () => {
     const def = definition(grok); await setup(def, provider); mode = invalid;
     const first = await failedTick(def);
-    assert.equal(first.detail.searchFailures[0]!.recovery, "manual"); assert.equal(first.detail.searchFailures[0]!.billingUnknown, false);
+    assert.equal(first.detail.searchFailures[0]!.recovery, "next_scan"); assert.equal(first.detail.searchFailures[0]!.billingUnknown, false);
+    const firstReceipt = first.detail.searchFailures[0]!.receiptId!;
     mode = "ok";
-    await failedTick(def);
-    assert.equal(calls.length, 3, "other author succeeds, but neither successful nor rejected pages are purchased again");
-    assert.equal((await sql`SELECT status FROM receipt_attempts WHERE receipt_id=${first.detail.searchFailures[0]!.receiptId!}`)[0]!.status,
-      invalid === "refused" ? "failed" : "received");
+    await sql`UPDATE monitor_source_posts SET processing_status='processed' WHERE monitor_id='grok'`;
+    await sql`INSERT INTO monitor_source_posts(monitor_id,id,author,published_at,url,text,processing_status)
+      VALUES('grok','102','officiala','2026-10-28T12:00:00Z','https://x.com/officiala/status/102','Unrelated','processed')`;
+    const resumed = await tick(def);
+    assert.ok("complete" in resumed && resumed.complete);
+    assert.deepEqual(calls.slice(3), [{ author: "officiala", cursor: "1" }]);
+    const [original] = await sql`SELECT status,attempts FROM receipts WHERE id=${firstReceipt}`;
+    if (invalid === "refused") assert.deepEqual(original, { status: "completed", attempts: 2 });
+    else {
+      assert.deepEqual(original, { status: "failed", attempts: 1 });
+      assert.equal((await sql`SELECT status FROM receipts WHERE request->>'replacesReceiptId'=${String(firstReceipt)}`)[0]!.status, "completed");
+    }
   });
   test(`${provider}: failed requests count toward the shared page allowance`, async () => {
     const def = definition(grok, 2); await setup(def, provider);
@@ -166,8 +176,6 @@ test("a legacy window with an unknown receipt recovers without editing its cutof
   const [row] = await sql`SELECT key,value FROM monitor_state WHERE monitor_id='grok' AND key LIKE 'collection:progress:%'`;
   for (const author of row.value.authors) { delete author.failure; delete author.replacesReceiptId; }
   await sql`UPDATE monitor_state SET value=${sql.json(row.value)} WHERE monitor_id='grok' AND key=${row.key}`;
-  const legacy = await failedTick(def);
-  assert.equal(calls.length, 3); assert.equal(legacy.detail.searchFailures[0]!.receiptId, oldReceipt);
   await failedTick(def);
   assert.equal(calls.length, 4);
   const [replacement] = await sql`SELECT id,request FROM receipts WHERE request->>'replacesReceiptId'=${String(oldReceipt)}`;

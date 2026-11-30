@@ -12,6 +12,50 @@ let browser: Browser;
 before(async () => { web = await startWebServer(fixture.api); browser = await chromium.launch({ channel: "chromium" }); });
 after(async () => { await browser?.close(); await web?.stop(); });
 
+test("the platform page submits a same-page email subscription and opens its Telegram channel", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.route("**/api/reset-alerts/config", route => route.fulfill({
+      json: { email: { gemini: true }, telegram: { gemini: "https://t.me/test_gemini" } },
+    }));
+    await page.route("**/api/reset-alerts/email", async route => {
+      assert.deepEqual(route.request().postDataJSON(), { email: "test@example.invalid", platforms: ["gemini"] });
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.goto(`${web.origin}/gemini-reset`);
+    await expect(page.getByRole("link", { name: "Telegram" })).toHaveAttribute("href", "https://t.me/test_gemini");
+    await page.getByRole("button", { name: "邮件订阅" }).click();
+    const dialog = page.getByRole("dialog", { name: "邮件订阅" });
+    await dialog.getByRole("textbox", { name: "邮箱" }).fill("test@example.invalid");
+    await dialog.getByRole("button", { name: "订阅", exact: true }).click();
+    await expect(dialog.getByRole("status")).toContainText("确认邮件已发送");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "邮件订阅" })).toBeFocused();
+    await page.goto(`${web.origin}/codex-reset`);
+    await expect(page.getByRole("button", { name: "邮件订阅" })).toHaveCount(0);
+  } finally { await page.close(); }
+});
+
+test("the news-hot email confirmation requires a click and removes the token on success", async () => {
+  const page = await browser.newPage();
+  let confirmations = 0;
+  try {
+    await page.route("**/api/reset-alerts/email/confirm", async route => {
+      confirmations++;
+      assert.deepEqual(route.request().postDataJSON(), { token: "synthetic-token" });
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.goto(`${web.origin}/reset-alerts/email/confirm#token=synthetic-token`);
+    const confirm = page.getByRole("button", { name: "Confirm subscription", exact: true });
+    await expect(confirm).toBeVisible();
+    assert.equal(confirmations, 0);
+    await confirm.click();
+    await expect(page.getByRole("status")).toHaveText("Your email subscription is confirmed.");
+    assert.equal(confirmations, 1);
+    assert.equal(new URL(page.url()).hash, "");
+  } finally { await page.close(); }
+});
+
 for (const product of platforms) test(`${product.product} announcement keeps business time while the mobile timeline shows publication time`, async () => {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.clock.install({ time: new Date("2026-11-02T00:00:00Z") });

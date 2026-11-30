@@ -210,12 +210,12 @@ export async function threadModelRevision(): Promise<string> {
     prompt: threadRecognitionPrompt(), version: threadRecognitionVersion }));
 }
 
-export async function recognizeThread(input: ThreadRecognitionInput, executionId: string): Promise<ThreadRecognition> {
+export async function recognizeThread(input: ThreadRecognitionInput, executionId: string, resumeMonitorFailure = false): Promise<ThreadRecognition> {
   const model = await modelFor("monitor"), spec = MODELS[model]!;
   const definition = currentMonitor();
   const system = threadRecognitionPrompt();
   const response = await chatJson({ model, purpose: requestPurpose("recognize"), subject: `thread:${executionId}`, attemptTag: executionId,
-    retryFailed: false, promptVersion: `${threadRecognitionVersion}:${definition.promptVersion}`,
+    resumeMonitorFailure, promptVersion: `${threadRecognitionVersion}:${definition.promptVersion}`,
     system, user: JSON.stringify(input),
     inputMetrics: { targetsChars: JSON.stringify(input.targets).length, contextChars: JSON.stringify(input.context).length,
       eventsChars: JSON.stringify(input.events).length },

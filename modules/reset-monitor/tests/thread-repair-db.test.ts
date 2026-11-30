@@ -19,7 +19,7 @@ const author = "thsottiaux", at = "2026-10-28T02:00:00Z";
 const raw = (id: string, patch: Record<string, unknown> = {}) => ({ id, text: `Synthetic source ${id}`, createdAt: at,
   author: { userName: author, name: "Official" }, ...patch });
 async function fixture() {
-  await sql`DELETE FROM monitor_webhook_deliveries`; await sql`DELETE FROM monitor_webhook_notifications`;
+
   await sql`DELETE FROM monitor_event_actions`; await sql`DELETE FROM monitor_event_records`; await sql`DELETE FROM monitor_source_posts`;
   await sql`DELETE FROM monitor_state`; await sql`DELETE FROM audit_log`; await sql`DELETE FROM receipt_attempts`; await sql`DELETE FROM receipts`;
   const quote = raw("102", { isReply: true, inReplyToId: "101", inReplyToUsername: null });

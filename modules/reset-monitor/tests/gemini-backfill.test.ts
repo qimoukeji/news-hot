@@ -55,9 +55,7 @@ test("isolated Gemini staging shares budget and syncs a historical baseline with
     await admin`CREATE DATABASE ${admin(stageName)} TEMPLATE ${admin(sourceUrl.pathname.slice(1))}`;
     await ledger`INSERT INTO budgets(service,per_minute,per_hour,per_day) VALUES('twitterapi_io',1,100,1000)
       ON CONFLICT(service) DO UPDATE SET per_minute=1,per_hour=100,per_day=1000`;
-    await ledger`INSERT INTO monitor_webhook_subscriptions(id,name,url,platforms,enabled,enabled_at,secret)
-      VALUES(${randomUUID()},'Synthetic Gemini','https://example.test/webhook',ARRAY['gemini'],true,now()-interval '1 day','synthetic')`;
-    const env = { ...process.env, COLLECT_ENABLED: "true", MODEL_CALLS_ENABLED: "true", WEBHOOK_PUSH_ENABLED: "false",
+    const env = { ...process.env, COLLECT_ENABLED: "true", MODEL_CALLS_ENABLED: "true", RESEND_PUSH_ENABLED: "false", TELEGRAM_PUSH_ENABLED: "false",
       SERVERCHAN_ENABLED: "false", FEISHU_CONTENT_PUSH_ENABLED: "false", FEISHU_INTERNAL_ENABLED: "false", INDEXNOW_SUBMIT_ENABLED: "false",
       ALLOW_PRIVATE_NETWORK_FETCH: "true", GEMINI_RESET_PROVIDER: "twitterapi_io", TWITTERAPI_IO_BASE_URL: "http://127.0.0.1:" + address.port,
       TWITTERAPI_IO_API_KEY: "synthetic", GEMINI_BACKFILL_LEDGER_DATABASE_URL: sourceUrl.toString(), DATABASE_URL: stageUrl.toString() };
@@ -82,7 +80,7 @@ test("isolated Gemini staging shares budget and syncs a historical baseline with
     await stage`INSERT INTO monitor_state(monitor_id,key,value) VALUES('gemini','recognition:historical:300','{"suppressNotifications":true}')`;
     const exported = await run(env, "export", "--bundle", bundle);
     assert.equal(exported.code, 0, exported.out);
-    const prod = { ...env, DATABASE_URL: sourceUrl.toString(), WEBHOOK_PUSH_ENABLED: "true" };
+    const prod = { ...env, DATABASE_URL: sourceUrl.toString(), RESEND_PUSH_ENABLED: "true" };
     for (const phase of ["preview", "gate"]) {
       const response = await run(prod, phase, "--bundle", bundle);
       assert.equal(response.code, 0, response.out);
@@ -93,7 +91,7 @@ test("isolated Gemini staging shares budget and syncs a historical baseline with
       assert.equal(response.code, 0, response.out);
     }
     assert.equal((await ledger`SELECT id FROM monitor_event_actions WHERE monitor_id='gemini' AND action='confirm'`).length, 1);
-    assert.equal((await ledger`SELECT id FROM monitor_webhook_notifications WHERE monitor_id='gemini'`).length, 0);
+    assert.equal((await ledger`SELECT key FROM monitor_state WHERE monitor_id='gemini' AND starts_with(key,'reset-alert:delivery:')`).length, 0);
     const [coverage] = await ledger`SELECT value FROM monitor_state WHERE monitor_id='gemini' AND key='collection:coverage:v1:twitterapi_io'`;
     assert.equal(coverage.value.scopeEffectiveAt, JSON.parse(continued.out).upper);
   } finally {

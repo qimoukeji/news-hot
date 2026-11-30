@@ -56,7 +56,7 @@ export async function ensureTwitterApiBudget() {
   if (!budget) throw new Error("Configure a twitterapi_io budget before collection");
 }
 
-async function request(path: string, opts: { purpose: string; subject: string; identity: unknown; summary: Record<string, unknown>; resume?: boolean; replacesReceiptId?: number; onAttempt?: () => void }) {
+async function request(path: string, opts: { purpose: string; subject: string; identity: unknown; summary: Record<string, unknown>; resume?: boolean; replacesReceiptId?: number; resumeMonitorFailure?: boolean; onAttempt?: () => void }) {
   if (process.env.COLLECT_ENABLED !== "true") throw new ProviderNotSentError("COLLECT_ENABLED is disabled");
   const key = credential("collectors", "TWITTERAPI_IO_API_KEY");
   if (!key) throw new Error("TWITTERAPI_IO_API_KEY is not configured");
@@ -66,8 +66,8 @@ async function request(path: string, opts: { purpose: string; subject: string; i
     identity: { base, input: opts.identity },
     ...(opts.replacesReceiptId ? { attemptTag: `after:${opts.replacesReceiptId}` } : {}),
     requestSummary: { ...opts.summary, ...(opts.replacesReceiptId ? { replacesReceiptId: opts.replacesReceiptId } : {}) } };
-  const retryFailed = opts.resume === true && await canResumeDefiniteFailure(req);
-  const receipt = await paidRequest({ ...req, retryFailed }, () => {
+  const retryFailed = !opts.resumeMonitorFailure && opts.resume === true && await canResumeDefiniteFailure(req);
+  const receipt = await paidRequest({ ...req, retryFailed, resumeMonitorFailure: opts.resumeMonitorFailure }, () => {
     opts.onAttempt?.();
     return pacedTwitterApiRequest(async () => {
       await assertRequestCanSend("twitterapi_io");
@@ -75,7 +75,7 @@ async function request(path: string, opts: { purpose: string; subject: string; i
       const res = await guardedFetch(`${base}${path}`, { route: "egress", headers: { "X-API-Key": key, accept: "application/json" }, timeoutMs: 60_000, maxBytes: 12 * 1024 * 1024 });
       const text = res.text();
       assertAccepted("twitterapi_io", res.status, text.replaceAll(key, "[redacted]"));
-      // Keep the received raw answer first; validation failures must never repurchase it.
+      // Keep the raw answer before validation so recovery can reuse a successful response.
       let response: unknown;
       try { response = JSON.parse(text); }
       catch { response = text; }

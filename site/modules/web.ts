@@ -4,6 +4,4 @@ import claudeReset from "@aihot/claude-reset/web";
 import grokReset from "@aihot/grok-reset/web";
 import geminiReset from "@aihot/gemini-reset/web";
 import type { WebModule } from "@aihot/web/modules";
-import { subscriptionsWebModule } from "@aihot/reset-monitor/subscriptions-web";
-
-export const WEB_MODULES: readonly WebModule[] = [codexReset, claudeReset, grokReset, geminiReset, subscriptionsWebModule];
+export const WEB_MODULES: readonly WebModule[] = [codexReset, claudeReset, grokReset, geminiReset];

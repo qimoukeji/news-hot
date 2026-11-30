@@ -6,7 +6,7 @@
 
 | 位置 | 用途 |
 | --- | --- |
-| `incoming/<SHA>/` | 上传包、校验清单、待审批计划及工具；首次主帖流程切换另存私有 `history-plan.json`；仅接收完整 40 位 SHA |
+| `incoming/<SHA>/` | 上传包、校验清单、待审批计划及工具。相关切换的私有预览分别为 `history-plan.json` 和 `alert-cutover-plan.json`。仅接收完整 40 位 SHA |
 | `releases/<SHA>/` | 对应提交的代码及清单 |
 | `shared/.env` | 私有配置，权限 0600；部署账户拥有 |
 | `shared/db-image-id` | 首次验证通过的 PostgreSQL 18 镜像内容 ID，更新应用不自动更换数据库镜像 |
@@ -33,13 +33,13 @@
 
 1. 在操作者机器生成专用 Ed25519 密钥，将公钥上传到服务器。以 root 执行 `bash provision.sh <公钥文件>`，创建发布账户、Docker 组权限及独立目录。脚本拒绝覆盖已有账户或目录。Docker 组具有管理 Docker 主机的权限，因此发布分支及私钥仅交给管理员。
 2. 使用 `runtime.env.example` 和现有私有配置建立 `/opt/news-hot/shared/.env`。数据库密码使用 64 位随机十六进制；数据库名称和账户固定为 `newshot`。管理员密码至少 12 位，两个签名密钥使用随机安全值。模型凭据仅在服务器保存，外部凭据目录需要另行安全复制，不能保留 Windows 路径。
-3. 初始 `SITE_URL=https://news.xinbaihui.top`、`TRUST_PROXY=false`，采集、模型、飞书、Webhook、Server酱和 IndexNow 均关闭。任何脚本都不打印私有配置。
+3. 初始 `SITE_URL=https://news.xinbaihui.top`、`TRUST_PROXY=false`，采集、模型、飞书、Resend、Telegram、Server酱和 IndexNow 均关闭。任何脚本都不打印私有配置。
 4. 在独立临时 Compose 项目验证完整应用和 PostgreSQL 18；完成初始化、smoke、备份恢复及重启。失败时不导入业务数据、不升级宿主系统。
 5. 停止所有连接原库的 API、worker、初始化脚本和人工写入。付费请求必须正常收尾后停写。原库在本服务器的 PostgreSQL 18 中，本机 15432 是到服务器 5432 的 SSH 转发。
    确认原库没有客户端会话，记录数据库原有设置，再由 PostgreSQL 管理员在 `postgres` 库执行 `ALTER DATABASE newshot SET default_transaction_read_only=on`。保持原应用停止；此设置只约束新会话的默认事务，不能替代停写与会话核对。本站原生 PostgreSQL 管理程序位于 `/www/server/pgsql/bin/`，数据库业务账户没有修改数据库设置的权限。
 6. 运行 `audit.cjs capture` 输出原库所有业务表的条数、内容哈希、序列状态和本地附件引用。使用 `/www/server/pgsql/bin/pg_dump` 18 导出 custom-format 备份并校验 `pg_restore --list`。密码通过私有 `PGPASSFILE` 提供，不放进命令参数。打包本机 `.data/uploads` 与 `.data/feedback-screenshots`；不存在时使用空 tar 包。停写期间生成数据库、审计文件和附件包，期间不恢复旧应用写入。
 7. 上传 SHA 对应发布包，将 `stage-first.sh` 与 `manifest.cjs` 传到同一工具目录，执行 `stage-first.sh <SHA>`，核验 checksum、解包并加载两个镜像。保持原库停写，执行发布目录中的 `rehearse.sh <SHA> <dump> <files.tar.gz> <source-audit.json>`，在 `news-hot-import-rehearsal` 独立库恢复并核对全部内容。它还检查附件引用及逐文件 SHA256；演练卷停止后保留，记录绑定数据库、附件和审计文件三份输入。
-8. 执行发布目录中的 `import.sh <SHA> <dump> <files.tar.gz> <source-audit.json>`。它拒绝已有目标卷、未完成演练、变更后的任一输入或开启的采集、模型、飞书、Webhook、Server酱、IndexNow 开关。恢复后再次核对数据库和附件清单，以 UID 1000 仅启动 API/web，完成 smoke 和重启检查后才写入初始化状态；worker 保持停止，须在后续运营验收后单独恢复。
+8. 执行发布目录中的 `import.sh <SHA> <dump> <files.tar.gz> <source-audit.json>`。它拒绝已有目标卷、未完成演练、变更后的任一输入或开启的采集、模型、飞书、Resend、Telegram、Server酱、IndexNow 开关。恢复后再次核对数据库和附件清单，以 UID 1000 仅启动 API/web，完成 smoke 和重启检查后才写入初始化状态；worker 保持停止，须在后续运营验收后单独恢复。
 9. 原库、原备份及演练库都保留。初始仅通过管理员 SSH 隧道访问 `127.0.0.1:3000`，验收三个监控页面、后台、API、检查点、回执和附件引用。源库写入保持暂停，避免两套应用各自推进同一批数据。
 
 业务数据备份与源库审计文件仅在本机及服务器之间传送，不成为 Actions artifacts。当前审计值是参考值；正式迁移必须在停写后重新生成，不能拿不停写时的报告冒充迁移基准。
@@ -60,7 +60,7 @@
 4. 首次导入要求 `/opt/news-hot/current` 和 `shared/initialized` 不存在，且 `news-hot_db`、`news-hot_data` 两个目标卷不存在。旧 `current`、`shared/initialized`、`shared/published-sha` 及故障标记先移入受保护的带时间戳归档；保留 `shared/.env` 和发布锁。故障标记只能在核实旧故障已处置且本次重建已批准后归档。旧发布目录与镜像先保留至少一份可恢复版本，待新站验收后再按清单删除。
 5. 准备全新发布包；在独立 `news-hot-import-rehearsal` 项目运行 `rehearse.sh <SHA> <dump> <files.tar.gz> <source-audit.json>`。失败时保留现场且不运行 import。若已存在上次演练卷或记录，先单独审阅并批准处理，不覆盖演练结果。
 6. 演练成功后，核对旧数据库及附件已有可恢复备份，且挂载没有其他容器使用。按本次明确批准的对象清单清理旧构建、容器和目标数据库挂载，不执行全局 prune，不处理其他站点、证书、备份及刚验收的新发布包。按“首次配置与导入”使用 `import.sh` 恢复到两个空目标卷。源库备份已经包含 schema，导入前不运行 setup 建表，导入中不隐式迁移。导入后的表内容、序列、附件引用与逐文件哈希必须匹配审计清单。
-7. 运行 API/web 验收前后台、公开接口、附件和重启，worker 保持停止。部署专用 `.env` 不用测试配置覆盖；安全阀保持关闭。核对备份中带来的 Webhook 订阅、待发任务、会话和采集检查点，确认生产接收地址及待发内容后再单独批准运营恢复，不能因恢复数据库自动发送测试通知。
+7. 运行 API/web 验收前后台、公开接口、附件和重启，worker 保持停止。部署专用 `.env` 不用测试配置覆盖；安全阀保持关闭。核对备份中带来的通知基线、待发任务、会话和采集检查点，确认生产渠道映射及待发内容后再单独批准运营恢复。
 
 若新版本验收失败，停止新实例并保留新卷、日志与备份；恢复旧站必须使用归档的旧数据库、附件及匹配代码，不把新结构数据交给旧代码。保留旧备份和测试源库，不能以重试为由删除唯一可恢复副本。
 
@@ -73,6 +73,8 @@
 任何平台的 recognition:pending: 任务版本与候选版本不同、任务缺少版本或数据库检查失败时，旧 API/web 继续运行，发布中止，只恢复此前运行的旧 worker。若该 worker 恢复失败，脚本写入 blocked-release 供人工处理。保留任务与付费回执，先用适用版本处理剩余任务或经单独核准后处置，再重新执行 apply。
 
 预检通过后，依次停止旧 API/web、验证数据库及附件备份、执行必要迁移、写入种子数据、执行已批准的历史清理、启动新 API/web、通过健康检查和 smoke 验收并记录发布 SHA。普通发布在验收后恢复此前运行的 worker。发布前已停止的 worker 在更新及失败恢复期间保持停止。
+
+待执行迁移包含 0162–0164 时，发布附带[通知切换](../../docs/reset-monitor-alerts.md#从-webhook-切换)。审核 `needsAlertCutover` 和私有 `alert-cutover-plan.json`，并在执行前关闭旧 Webhook 与新 Resend、Telegram。发布脚本在旧 worker 停下后检查在途投递和任务。停写与备份后，新镜像先实际恢复验证备份，再迁移基线和清理旧记录、队列，随后执行删除旧表的迁移。新 API 在监听前补齐基线，验收后 worker 保持停止，等待运营恢复授权。
 
 首次从不含 `scripts/cleanup-monitor-history.ts` 的旧发布切换到含该脚本的新发布时，`prepare` 使用新镜像执行只读预览。完整清单只保存在服务器私有 `incoming/<SHA>/history-plan.json`，标准输出仍是计划 JSON，新增 `historyTransition`、`needsHistoryCleanup` 和 `historyFingerprint` 字段。审核要删除的帖子和状态及保留的证据；只有清单存在实际改动时才需要单独的历史清理批准。后续两个版本都已有该脚本的普通发布不会再次清理新采集数据。
 

@@ -54,7 +54,7 @@ export interface TweetLookupResult {
   reused: boolean;
 }
 
-export interface TweetLookupOptions { purpose: string; subject: string }
+export interface TweetLookupOptions { purpose: string; subject: string; resumeMonitorFailure?: boolean }
 
 /**
  * SocialData bills US$0.20 per 1,000 objects returned by a successful response. Recorded per call as an
@@ -115,16 +115,16 @@ function validateMonitorTweet(tweet: SdTweet, depth = 0) {
  * Searches recent tweets. `window` makes the receipt identity time-bucketed so a retry in the same
  * bucket reuses the stored response instead of paying again.
  */
-export async function searchTweets(query: string, opts: { purpose: string; subject: string; window: string; type?: "Latest" | "Top"; cursor?: string | null; resume?: boolean; replacesReceiptId?: number; onAttempt?: () => void }): Promise<SearchResult> {
+export async function searchTweets(query: string, opts: { purpose: string; subject: string; window: string; type?: "Latest" | "Top"; cursor?: string | null; resume?: boolean; replacesReceiptId?: number; resumeMonitorFailure?: boolean; onAttempt?: () => void }): Promise<SearchResult> {
   const type = opts.type ?? "Latest";
   const sp = new URLSearchParams({ query, type });
   if (opts.cursor) sp.set("cursor", opts.cursor);
   const request = { purpose: opts.purpose, subject: opts.subject, identity: { query, type, cursor: opts.cursor ?? null, window: opts.window },
     ...(opts.replacesReceiptId ? { attemptTag: `after:${opts.replacesReceiptId}` } : {}),
     requestSummary: { query, type, cursor: opts.cursor ?? null, ...(opts.replacesReceiptId ? { replacesReceiptId: opts.replacesReceiptId } : {}) } };
-  const retryFailed = opts.resume === true && await canResumeDefiniteFailure({ service: "socialdata", ...request });
+  const retryFailed = !opts.resumeMonitorFailure && opts.resume === true && await canResumeDefiniteFailure({ service: "socialdata", ...request });
   const receipt = await get<{ tweets?: SdTweet[] }>(`/twitter/search?${sp}`,
-    { ...request, retryFailed },
+    { ...request, retryFailed, resumeMonitorFailure: opts.resumeMonitorFailure },
     {
       // Deeper pages of a search over two dozen accounts can take well over 20 seconds.
       timeoutMs: 60_000,
@@ -156,7 +156,7 @@ export async function lookupTweets(ids: readonly string[], opts: TweetLookupOpti
   for (const id of sorted) {
     if (process.env.COLLECT_ENABLED !== "true") throw new ProviderNotSentError("COLLECT_ENABLED is disabled");
     const receipt = await get<SdTweet>(`/twitter/tweets/${encodeURIComponent(id)}`,
-      { purpose: opts.purpose, subject: opts.subject, identity: { base: apiBase(), tweet: id }, retryFailed: false, requestSummary: { tweet: id } },
+      { purpose: opts.purpose, subject: opts.subject, identity: { base: apiBase(), tweet: id }, resumeMonitorFailure: opts.resumeMonitorFailure, requestSummary: { tweet: id } },
       { ...LOOKUP, missing: { tweets: 0 }, settle: json => ({ response: json, usage: { tweets: 1 }, cost: objectsCost(1) }) });
     try {
       if (receipt.response === null) result.missingIds.push(id);

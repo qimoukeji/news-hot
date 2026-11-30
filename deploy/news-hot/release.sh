@@ -78,11 +78,16 @@ dc "$current" exec -T db psql -X -U newshot -d newshot -At -v ON_ERROR_STOP=1 \
   -c 'SELECT name FROM schema_migrations ORDER BY name' > "$bundle/ledger.txt"
 node "$tool" plan "$bundle/release.json" "$current/release.json" "$bundle/ledger.txt" "$current_sha" > "$bundle/plan.json"
 needs_business_time_upgrade=$(get "$bundle/plan.json" needsBusinessTimeUpgrade)
+needs_alert_cutover=$(get "$bundle/plan.json" needsAlertCutover)
 if [[ $needs_business_time_upgrade == true ]]; then
   [[ -f $release/modules/reset-monitor/scripts/migrate-business-time.ts ]] || { echo 'Candidate lacks the business time conversion tool; running site unchanged' >&2; exit 1; }
   # Check the loaded candidate image too, without importing application code or touching the database.
   dc "$release" run --rm --no-deps --entrypoint node setup -e \
     'require("node:fs").accessSync("modules/reset-monitor/scripts/migrate-business-time.ts")' >&2
+fi
+if [[ $needs_alert_cutover == true ]]; then
+  [[ -f $release/modules/reset-monitor/scripts/alert-cutover.ts ]] || { echo 'Candidate lacks the reset alert cutover tool; running site unchanged' >&2; exit 1; }
+  dc "$release" run --rm --no-deps --entrypoint node setup modules/reset-monitor/scripts/alert-cutover.ts > "$bundle/alert-cutover-plan.json"
 fi
 history_transition=false
 if [[ ! -f $current/scripts/cleanup-monitor-history.ts && -f $release/scripts/cleanup-monitor-history.ts ]]; then
@@ -170,6 +175,9 @@ SQL
     *) echo 'Unexpected pending thread recognition check result; release aborted' >&2; exit 1;;
   esac
 fi
+if [[ $needs_alert_cutover == true ]]; then
+  dc "$release" run --rm --no-deps --entrypoint node setup modules/reset-monitor/scripts/alert-cutover.ts --check >&2
+fi
 phase=stopping
 previous_dc stop api web >&2
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -183,6 +191,7 @@ tar -tzf "$backup/files.tar.gz" > /dev/null
 sha256sum "$backup/newshot.dump" "$backup/files.tar.gz" > "$backup/SHA256SUMS"
 cp "$bundle/plan.json" "$backup/plan.json"
 if [[ $history_transition == true ]]; then cp "$bundle/history-plan.json" "$backup/history-plan.json"; fi
+if [[ $needs_alert_cutover == true ]]; then cp "$bundle/alert-cutover-plan.json" "$backup/alert-cutover-plan.json"; fi
 if [[ $needs_migration == true ]]; then
   migration_started=true
   phase=migrating
@@ -194,6 +203,10 @@ if [[ $needs_migration == true ]]; then
       -v "$backup/newshot.dump:/run/newshot-backup.dump:ro" -v "$backup/business-time:/run/newshot-business-time" \
       --entrypoint node setup modules/reset-monitor/scripts/migrate-business-time.ts \
       --apply --worker-stopped --database-backup /run/newshot-backup.dump --output /run/newshot-business-time/apply >&2
+  fi
+  if [[ $needs_alert_cutover == true ]]; then
+    dc "$release" run --rm --no-deps --user "$(id -u):$(id -g)" -v "$backup/newshot.dump:/run/newshot-backup.dump:ro" \
+      --entrypoint node setup modules/reset-monitor/scripts/alert-cutover.ts --apply --worker-stopped --backup /run/newshot-backup.dump >&2
   fi
   dc "$release" run --rm --no-deps setup >&2
 else
@@ -215,7 +228,7 @@ done
 [[ $healthy == true ]] || { echo 'Candidate health check failed' >&2; exit 1; }
 dc "$release" run --rm --no-deps --entrypoint node setup scripts/smoke.ts --base http://web:3000 >&2
 [[ $(dc "$release" exec -T web printenv AIHOT_RELEASE) == "$sha" ]] || { echo 'Web release identity mismatch' >&2; exit 1; }
-if [[ $history_transition == false && $worker_was_running == true ]]; then dc "$release" up -d --no-deps worker >&2; fi
+if [[ $history_transition == false && $needs_alert_cutover == false && $worker_was_running == true ]]; then dc "$release" up -d --no-deps worker >&2; fi
 # Commit publication only after all checks. The old symlink remains valid on every prior failure.
 ln -s "$release" "$root/current.next"
 mv -Tf "$root/current.next" "$root/current"

@@ -7,8 +7,8 @@ import { installModules } from "@aihot/backend/modules";
 import { runsOverview } from "@aihot/backend/admin/runs";
 import { backendDefinition } from "../modules/codex-reset/backend-definition.ts";
 import type { ReviewNotificationRunData } from "../modules/reset-monitor/review-notification-run-data.ts";
-import { REVIEW_NOTIFICATION_JOB, subscriptionsModule } from "../modules/reset-monitor/subscriptions-module.ts";
-import { createSubscriptionsServer } from "../modules/reset-monitor/subscriptions-server.ts";
+import { REVIEW_NOTIFICATION_JOB, alertsModule } from "../modules/reset-monitor/alerts-module.ts";
+import { createAlertsServer } from "../modules/reset-monitor/alerts-server.ts";
 
 after(async () => { installModules([]); await stopBoss(); await closeDb(); });
 
@@ -23,7 +23,7 @@ test("the owning module exposes partial notification results and hides raw detai
   await sql`UPDATE pgboss.job SET state='failed', completed_on=now(), output=${sql.json({ message: raw })} WHERE id=${jobId}`;
   const definition = { ...backendDefinition, monitorId: "configured-monitor", product: "Configured Product", adminPath: "/admin/configured-monitor" };
   installModules([
-    createSubscriptionsServer([definition]),
+    createAlertsServer([definition]),
     { name: "another-module", admin: { runs: async () => ({ unchanged: true }), currentJobs: async () => ["other-notify.task"] } },
   ]);
   const error = { monitorId: definition.monitorId, code: "http", status: 503 };
@@ -45,7 +45,7 @@ test("the owning module exposes partial notification results and hides raw detai
     (${definition.monitorId},'review-notification:episode:invalid-post',${sql.json({ ...failedIssue, postId: raw })}),
     ('unconfigured-monitor','review-notification:episode:unknown',${sql.json(unknownIssue)})`;
   const overview = await runsOverview();
-  const panel = overview.modules[subscriptionsModule.name] as ReviewNotificationRunData;
+  const panel = overview.modules[alertsModule.name] as ReviewNotificationRunData;
   assert.deepEqual(overview.modules["another-module"], { unchanged: true });
   assert.equal(panel.latest?.status, "ok");
   assert.deepEqual(panel.latest?.detail, { ...emptyRun, errors: [] });

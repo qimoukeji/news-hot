@@ -6,7 +6,7 @@ import { z } from "zod";
 import { PRESETS } from "@aihot/site/models";
 import { config, credential } from "../config.ts";
 import { sha256 } from "../lib/ids.ts";
-import { assertAccepted, assertRequestCanSend, paidRequest, ProviderRejectedError, rejectReceivedResponse } from "./receipts.ts";
+import { assertAccepted, assertRequestCanSend, paidRequest, ProviderRejectedError, ReceiptFailedError, rejectReceivedResponse } from "./receipts.ts";
 
 export interface ModelSpec {
   key: string;
@@ -85,6 +85,7 @@ export interface ChatJsonOptions<S extends z.ZodType> {
   extra?: Record<string, unknown>;
   attemptTag?: string;
   retryFailed?: boolean;
+  resumeMonitorFailure?: boolean;
   /** The caller atomically rejects invalid output with its durable review state. */
   deferOutputRejection?: boolean;
   timeoutMs?: number;
@@ -192,6 +193,7 @@ export async function chatJson<S extends z.ZodType>(opts: ChatJsonOptions<S>): P
         userChars: userText.length, ...(opts.inputMetrics ? { inputMetrics: opts.inputMetrics } : {}), temperature, maxTokens, timeoutMs },
       attemptTag: opts.attemptTag,
       retryFailed: opts.retryFailed,
+      resumeMonitorFailure: opts.resumeMonitorFailure,
     },
     async () => {
       await assertRequestCanSend(spec.service);
@@ -227,7 +229,12 @@ export async function chatJson<S extends z.ZodType>(opts: ChatJsonOptions<S>): P
     },
   );
 
-  const response = receipt.response as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; usage?: Record<string, unknown> };
+  const response = receipt.response as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; usage?: Record<string, unknown>; error?: unknown };
+  if (opts.resumeMonitorFailure && response.error && !response.choices?.length) {
+    const reason = "Model provider returned an error response";
+    await rejectReceivedResponse(receipt.receiptId, reason);
+    throw new ReceiptFailedError(receipt.receiptId, reason);
+  }
   const content = response.choices?.[0]?.message?.content ?? "";
   let parsed: z.infer<S>;
   try {
