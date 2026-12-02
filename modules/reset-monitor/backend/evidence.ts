@@ -48,6 +48,20 @@ export function bankedRoundCounts(excerpt: string): { completed: number; total: 
 const reset = /\b(reset(?:s|ting)?|banked|usage limits?|rate limits?)\b|重置/i;
 const answer = /^(?:@\w+\s+)*(?:yes|yep|yeah|indeed|absolutely|definitely|ok(?:ay)?[, ]+fine|of course|will do)\b/i;
 
+const futureAction = /(?:\b(?:will|shall|going to|plans? to|scheduled to)\b|'ll)\s+(?:be\s+)?(?:reset(?:ting)?|restor(?:e|ed|ing)|grant(?:ed|ing)?|issu(?:e|ed|ing)|giv(?:e|en|ing)|load(?:ed|ing)?|add(?:ed|ing)?|propagat(?:e|ed|ing)|receiv(?:e|ed|ing)|happen|arrive|land|start|take effect|do)\b/i;
+const scheduledAction = /\b(?:reset|grant|issuance|rollout)\b.*\b(?:(?:is|are|was|were|has been|have been) scheduled|(?:is|are|will be) (?:tomorrow|next (?:week|month)))\b|(?:将于|將於|即将|即將|计划|計劃|预计|預計|明天(?:会|會|将|將)).*(?:重置|发放|發放|恢复|恢復)/i;
+const completion = /\b(?:done|complete[ds]?|reset|restored|granted|issued|given|loaded|added|received|landed|available|propagated|banked)\b|已(?:完成|生效|重置|发放|發放|恢复|恢復)/i;
+
+/** Check the source clause around a quote, including a future tense omitted by the model. */
+export function prospectiveConfirmation(excerpt: string, post: string): boolean {
+  const clauses = scopeText(post).split(/[\r\n.!?;。！？；]+|\b(?:but|and)\b/i).filter(clause => clause.trim());
+  const isProspective = (clause: string) => futureAction.test(clause) || scheduledAction.test(clause);
+  const quoted = clauses.filter(clause => quotedInPost(excerpt, clause));
+  if (quoted.length) return quoted.every(isProspective);
+  // A missing or combined quote must not hide a plan-only source or suppress an independent completion.
+  return clauses.some(isProspective) && !clauses.some(clause => !isProspective(clause) && completion.test(clause));
+}
+
 /** Only the outer source can assert an action; embedded quotes may identify its explicit object. */
 export function actionEvidence(proposition: Proposition, context: ContextInput[], earlier: Proposition[] = []): "action" | "related" | "review" {
   const p = proposition, quote = p.excerpt;

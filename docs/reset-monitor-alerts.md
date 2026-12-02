@@ -9,12 +9,18 @@ news-hot 与 WhenReset 的平台页都可以申请邮件订阅，也提供当前
 | 邮件开关与凭据 | `RESEND_PUSH_ENABLED`、`RESEND_API_KEY`、`RESEND_FROM`、`RESEND_SEGMENT_ID` |
 | 邮件订阅确认 | `NOTIFICATION_LINK_SECRET` 至少 32 字符，确认链接使用 news-hot 的 `SITE_URL` |
 | 邮件平台主题 | `RESEND_TOPIC_<平台>`，沿用既有 Topic，默认 Opt-out |
-| Telegram | `TELEGRAM_PUSH_ENABLED`、`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHANNEL_<平台>`、`TELEGRAM_URL_<平台>` |
+| Telegram | `TELEGRAM_PUSH_ENABLED`、`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHANNEL_<平台>`、`TELEGRAM_URL_<平台>`、可选 `TELEGRAM_PROXY_URL` |
 | WhenReset | `WHEN_RESET_SITE_URL` 默认 `https://www.whenreset.news`，用于允许转发来源和通知链接 |
 
 平台后缀为 `CODEX`、`CLAUDE`、`GROK`、`GEMINI`。开关只接受 `true`。缺少平台 Topic 时，邮件广播跳过该平台。Telegram 仅使用已有频道，Bot 需要发帖权限。WhenReset 仅使用既有 `SITE_URL` 与 `NEWS_HOT_API_BASE_URL` 转发请求。
 
 公开配置 `GET /api/reset-alerts/config` 只返回可用渠道及频道链接。申请 `POST /api/reset-alerts/email` 接受 `{email,platforms:[平台]}`，确认 `POST /api/reset-alerts/email/confirm` 接受 `{token}`。申请允许 news-hot 和配置的 WhenReset 来源，确认仅允许 news-hot。两站共用数据库限流，同一邮箱十分钟一次，站点每分钟十次、滚动二十四小时一百次。失败尝试计入限额，邮箱限流仅保存 HMAC 和时间。确认邮件和邮件广播分别走付费回执和预算。
+
+## Telegram 出网
+
+生产服务器直连 Telegram Bot API 不通时，在生产私有环境配置中设置 `TELEGRAM_PROXY_URL`。它接受可从 worker 容器访问的 HTTP 或 HTTPS CONNECT 代理，可带代理认证。代理须能连到 Telegram API 和用于域名解析的 Cloudflare DNS。代理只用于 `https://api.telegram.org`。未填写时沿用原有出网路径，Resend 和采集继续使用原有配置。代理异常时，单次发送按现有失败规则记录。
+
+统一部署时，从 worker 所在网络通过代理核对四个频道的机器人发帖权限，再用标明「测试」的消息核验真实投递。恢复自动发送后按现有规则处理新事件，历史投递状态保留。
 
 ## 事件发送
 

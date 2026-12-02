@@ -103,8 +103,8 @@ export async function processPending(limit = Infinity, { resumeMonitorFailure = 
       if (!recognition.reused) result.modelCalls++;
       await applyRecognitionGroup(group.targets, group.context, baseline, recognition);
       result.groups++; result.processed += recognition.posts.length;
-      result.failed += recognition.failedPostIds?.length ?? 0;
-      if (recognition.repairedFormat || recognition.failedPostIds?.length) result.schemaFailures++;
+      result.failed += recognition.failedPosts?.length ?? 0;
+      if (recognition.repairedFormat || recognition.failedPosts?.length) result.schemaFailures++;
       const latest = await loadActionInput();
       result.reviewed += latest.posts.filter(post => group.targets.some(target => target.id === post.id) && post.processing_status === "needs_attention").length;
       await removeWork(key);

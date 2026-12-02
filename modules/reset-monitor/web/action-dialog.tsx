@@ -50,8 +50,8 @@ function ActionForm({ detail, actionId, base, onClose, onDone, onBusy, onReload 
   const dirty = !original || factChanged || eventChanged || added.length > 0 || removed.length > 0;
   const removingLastSource = !!originalIds.length && !postIds.length;
   const sourceLessConfirmation = fact.action === "confirm" && !postIds.length && !removingLastSource;
-  const sourcedTime = fact.action === "confirm" ? sourcedConfirmationTime(detail.options.posts.filter(post => postIds.includes(post.id)).map(post => ({ published_at: post.publishedAt }))) : null;
-  const submitted = sourcedTime ? { ...fact, time: sourcedTime } : fact;
+  const sourcedTime = !original && fact.action === "confirm" ? sourcedConfirmationTime(detail.options.posts.filter(post => postIds.includes(post.id)).map(post => ({ published_at: post.publishedAt }))) : null;
+  const submitted = { ...fact, time: fact.time ?? sourcedTime };
   const commands: ReviewCommands = {
     events: { create: [], update: [] },
     actions: { create: original ? [] : [{ ...submitted, localKey: "new-action", eventId: detail.event!.id }], update: original && (factChanged || eventChanged) && !removingLastSource ? [{ id: original.id, ...submitted, ...(eventChanged ? { eventId: targetEventId } : {}) }] : [] },

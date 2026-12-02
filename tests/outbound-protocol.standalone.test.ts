@@ -1,7 +1,7 @@
 // Failure cases: an HTTP/2 idle socket error must not kill the process after a completed fetch;
 // direct requests, proxy destinations, HTTPS proxies and DNS-over-HTTPS must all negotiate HTTP/1.1.
 // Routing to a checked IP must keep the original Host, SNI and certificate validation intact.
-import "./setup.ts";
+import "./standalone.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -16,10 +16,10 @@ const cert = path.join(directory, "cert.pem");
 const key = path.join(directory, "key.pem");
 await exec("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
   "-days", "1", "-subj", "/CN=outbound.invalid", "-addext",
-  "subjectAltName=DNS:outbound.invalid,DNS:cloudflare-dns.com,IP:127.0.0.1,IP:93.184.216.34"]);
+  "subjectAltName=DNS:outbound.invalid,DNS:cloudflare-dns.com,DNS:api.telegram.org,IP:127.0.0.1,IP:93.184.216.34"]);
 after(() => rm(directory, { recursive: true, force: true }));
 
-for (const route of ["direct", "proxy", "secure-proxy", "dns"] as const) {
+for (const route of ["direct", "proxy", "secure-proxy", "dns", "telegram"] as const) {
   test(`outbound ${route} negotiates HTTP/1.1 and retains TLS identity`, async () => {
     const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", `
       import { readFileSync } from 'node:fs';
@@ -29,16 +29,23 @@ for (const route of ["direct", "proxy", "secure-proxy", "dns"] as const) {
       import tls from 'node:tls';
       import { createRequire } from 'node:module';
       import { guardedFetch } from '@aihot/backend/lib/http-fetch';
+      import { config } from '@aihot/backend/config';
+      import { requestAlertProvider } from './modules/reset-monitor/backend/alert-http.ts';
       import { createEgressProxy, createEgressResolver } from '@aihot/backend/lib/egress-proxy';
       const { fetch } = createRequire(new URL('./packages/backend/package.json', import.meta.url))('undici');
       const route = process.env.TEST_OUTBOUND_ROUTE;
       const options = { key: readFileSync(process.env.TEST_TLS_KEY), cert: readFileSync(process.env.NODE_EXTRA_CA_CERTS), allowHTTP1: true };
       const requests = [], tunnels = [], proxyProtocols = [], sockets = new Set();
-      const origin = createSecureServer(options, (req, res) => {
+      const origin = createSecureServer(options, async (req, res) => {
         requests.push({ version: req.httpVersion, host: req.headers.host ?? req.headers[':authority'], sni: req.socket.servername });
         if (req.url.startsWith('/dns-query')) {
           res.setHeader('content-type', 'application/json');
           res.end(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34', TTL: 60 }] }));
+        } else if (req.method === 'POST' && req.url === '/botfixture/sendMessage') {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const body = JSON.parse(Buffer.concat(chunks));
+          res.end(JSON.stringify({ ok: body.chat_id === 'fixture-channel', result: { message_id: 42 } }));
         } else res.end('ok');
       });
       const proxy = route === 'secure-proxy' ? createSecureServer(options) : createServer();
@@ -78,6 +85,12 @@ for (const route of ["direct", "proxy", "secure-proxy", "dns"] as const) {
           if (result.text() !== 'ok') throw new Error('response lost');
         } else if (route === 'dns') {
           await createEgressResolver(proxyUrl)('outbound.invalid');
+        } else if (route === 'telegram') {
+          config.telegramProxyUrl = proxyUrl;
+          const result = await requestAlertProvider('https://api.telegram.org/botfixture/sendMessage', {
+            method: 'POST', body: { chat_id: 'fixture-channel' },
+          });
+          if (!result.ok || result.result.message_id !== 42) throw new Error('Telegram response lost');
         } else {
           agent = createEgressProxy(proxyUrl, async () => ['93.184.216.34']);
           const response = await fetch('https://outbound.invalid/item', { dispatcher: agent, signal: AbortSignal.timeout(2000) });
@@ -105,6 +118,12 @@ for (const route of ["direct", "proxy", "secure-proxy", "dns"] as const) {
       assert.equal(result.requests[0]!.sni, "outbound.invalid");
     }
     if (route === "secure-proxy") assert.deepEqual(result.proxyProtocols, ["http/1.1"]);
+    if (route === "telegram") {
+      assert.ok(result.tunnels.includes("cloudflare-dns.com:443"));
+      assert.ok(result.tunnels.includes("93.184.216.34:443"));
+      assert.deepEqual(result.requests.find(request => request.host === "api.telegram.org"),
+        { version: "1.1", host: "api.telegram.org", sni: "api.telegram.org" });
+    }
     if (route === "dns") {
       assert.ok(result.requests.every(request => request.host === "cloudflare-dns.com" && request.sni === "cloudflare-dns.com"));
     }

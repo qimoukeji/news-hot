@@ -70,7 +70,7 @@ for (const time of ["2026-10-15T18:00:00Z", "2026-10-15T12:00:00Z", "2026-10-15"
     assert.equal(inferredConfirmation(input.events[0]!, input, Date.parse("2026-10-11T18:00:00Z")), null);
     const snapshot = projectPublicV2(input, codex, Date.parse(publishedAt));
     const update = snapshot.events[0]!.updates.find(update => update.action === "amend")!;
-    assert.deepEqual(update.time, bt("2026-10-12T10:00:00.000Z")); assert.equal(update.publishedAt, new Date(publishedAt).toISOString());
+    assert.deepEqual(update.time, defaultActionTime("amend", publishedAt)); assert.equal(update.publishedAt, new Date(publishedAt).toISOString());
     assert.deepEqual(snapshot.announcedResetTime, before.announcedTime);
     assert.deepEqual(inferredConfirmation(input.events[0]!, input, inferenceBoundary(bt(time)))!.time, inferredConfirmationTime(bt(time)));
   });

@@ -76,7 +76,9 @@ async function newConfirmation(page: Page, title: string) {
   const form = child(page, "新增动作并关联");
   await form.getByLabel("动作", { exact: true }).selectOption("confirm");
   await form.getByLabel("动作标题（中文）", { exact: true }).fill(title);
-  await expect(form.getByLabel("业务时间", { exact: true })).not.toBeEditable();
+  const time = form.getByLabel("业务时间", { exact: true });
+  await expect(time).toHaveValue("");
+  await expect(time.locator("option:checked")).toContainText("发帖时间");
   return form;
 }
 async function stageRemove(page: Page, title: string) {
@@ -242,12 +244,15 @@ test("official evidence can correct a source-less confirmation without changing 
     await expect(picker.getByLabel("动作标题（中文）", { exact: true })).toHaveValue("已到预告时间");
     await picker.getByLabel("动作标题（中文）", { exact: true }).fill("官方确认额度已重置");
     await picker.getByLabel("动作摘要（中文）", { exact: true }).fill("官方帖子明确表示重置完成");
-    await expect(picker.getByLabel("业务时间", { exact: true })).not.toBeEditable();
+    await picker.getByLabel("业务时间", { exact: true }).selectOption("instant");
+    await picker.getByLabel("时间时区", { exact: true }).selectOption("UTC");
+    await picker.getByLabel("业务时刻", { exact: true }).fill("2026-10-22T15:00");
     await picker.getByRole("button", { name: "确定", exact: true }).click();
     assert.equal(fixture.writes.length, 0);
     const body = await preview(page);
     assert.equal(body.actions.create.length, 0); assert.equal(body.actions.update[0].id, "confirm-action");
     assert.equal(body.actions.update[0].action, "confirm");
+    assert.deepEqual(body.actions.update[0].time, instant("2026-10-22T15:00:00Z"));
     assert.deepEqual(body.sources.add, [{ actionId: "confirm-action", postId: "post-3" }]);
     await submit(page);
     const action = fixture.associationActions.get("codex")!.find(action => action.id === "confirm-action")!;

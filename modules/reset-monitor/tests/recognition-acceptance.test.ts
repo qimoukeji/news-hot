@@ -22,7 +22,7 @@ function response(excerpt: string): ActionRecognitionBody {
   return { relevant: true, needsReview: false, title: localized("Quota update"), summary: localized("A quota action"), actions: [{
     eventId: null, localEventKey: "initial", existingActionId: null, kind: "direct_reset", kindExplicit: true,
     action: "confirm", invalidatesEvent: false, real: true, role: "action", excerpt, title: localized("Usage reset"), summary: null,
-    timeExcerpt: null,
+    time: null, timeExcerpt: null,
     scope: { type: "unknown", note: null }, scopeExcerpt: null,
   }] };
 }
@@ -42,13 +42,13 @@ after(closeDb);
 
 for (const definition of definitions) {
   test(`${definition.monitorId}: unusable time metadata does not block a clear retrospective completion`, async () => inMonitor(definition, async () => {
-    for (const timeExcerpt of [null, "", "2026-10-24T10:00:00Z", "earlier"]) {
+    for (const timeExcerpt of [null, "", "earlier", "not in the source"]) {
       const text = "We reset usage earlier.", saved = await post(definition, text), answer = response(text);
       answer.actions[0]!.timeExcerpt = timeExcerpt;
       await applyOfflineRecognition(saved.id, answer, saved.version);
       const input = await loadActionInput(), action = input.actions.find(action => action.sources.some(source => source.postId === saved.id));
       assert.deepEqual(action?.time, bt(at));
-      assert.equal((await sourcePost(saved.id))!.processing_status, "processed");
+      assert.equal((await sourcePost(saved.id))!.processing_status, timeExcerpt === "not in the source" ? "needs_attention" : "processed");
     }
   }));
 
@@ -138,17 +138,19 @@ for (const [expression, expected, confirmedAt] of [
     ["in a few minutes", null, null],
     ["soon", null, null],
     ["at an unspecified time", null, null],
-  ] as const) test(`relative forecast '${expression}' saves a concrete time and blocks inference when parsing needs review`, async () => inMonitor(codex, async () => {
+  ] as const) test(`relative forecast '${expression}' saves the model time or publication-day deadline`, async () => inMonitor(codex, async () => {
     const text = `We will reset usage ${expression}.`, saved = await post(codex, text), answer = response(text);
     answer.actions[0]!.action = "announce";
     answer.actions[0]!.timeExcerpt = expression;
+    answer.actions[0]!.time = bt(expected);
     await applyOfflineRecognition(saved.id, answer, saved.version);
     const input = await loadActionInput(), action = input.actions.find(action => action.sources.some(source => source.postId === saved.id))!;
     const event = input.events.find(event => event.id === action.event_id)!;
     if (expected === null) {
-      assert.deepEqual(action.time, bt("2026-10-23T18:00:00Z"));
-      assert.equal((await sourcePost(saved.id))!.processing_status, "needs_attention");
-      assert.equal(inferredConfirmation(event, input, Date.parse("2027-01-01T00:00:00Z")), null);
+      const deadline = { kind: "deadline", at: "2026-10-23T23:59:59Z" } as const;
+      assert.deepEqual(action.time, deadline);
+      assert.equal((await sourcePost(saved.id))!.processing_status, "processed");
+      assert.deepEqual(inferredConfirmation(event, input, Date.parse(deadline.at))?.time, bt(deadline.at));
       const snapshot = projectPublicV2(input, codex, Date.parse(at));
       assert.equal(snapshot.events.find(row => row.id === event.id)!.status, "announced");
       assert.deepEqual(snapshot.events.find(row => row.id === event.id)!.time, action.time);

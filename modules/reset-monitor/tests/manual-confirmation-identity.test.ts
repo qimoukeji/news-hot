@@ -52,7 +52,7 @@ for (const method of ["create", "update"] as const) for (const revisedBy of ["ad
       await sql`INSERT INTO monitor_source_posts(monitor_id,id,author,published_at,url,text,processing_status)
         VALUES('codex','followup',${codex.authors[0]!.handle},${manualAt},'https://example.test/followup','The usage reset is scheduled for tomorrow.','processed')`;
       await sql.begin(async db => writePostActions(db, (await sourcePost("followup", db))!, [revised],
-        { refineAnnouncementIds: new Set([announcement.id]) }));
+        { verifiedTimeUpdateIds: new Set([announcement.id]) }));
     }
     input = await loadActionInput();
     assert.equal(input.actions.length, 2);

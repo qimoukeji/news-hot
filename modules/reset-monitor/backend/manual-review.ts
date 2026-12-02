@@ -5,7 +5,7 @@ import { cancelReviewNotification } from "./review-notifications.ts";
 import { sql, type Db } from "@aihot/backend/db";
 import { audit, Conflict } from "@aihot/backend/audit";
 import { monitorId, monitor, auditAction, auditSubject } from "./context.ts";
-import { actionDraftSchema, editorialTextSchema, editorialScopeSchema, reduceEvent, sourcedActions, currentUnsourcedConfirmation, inferencesAfterAnnouncement, isInferredConfirmation, sourcedConfirmationTime, type ActionInput, type ActionRow } from "../actions.ts";
+import { actionDraftSchema, editorialTextSchema, editorialScopeSchema, reduceEvent, sourcedActions, currentUnsourcedConfirmation, inferencesAfterAnnouncement, isInferredConfirmation, type ActionInput, type ActionRow } from "../actions.ts";
 import { loadActionInput, rowVersion, validateActionFacts, validateScope, lockActionRecords, validateActionSources, auditPost, saveStandaloneFollowups, removeStandaloneFollowups, invalidateInferences, removeInvalidatedInferences, saveManualConfirmations, removeManualConfirmations } from "./action-store.ts";
 import { enqueuePublicV2 } from "./public-v2-work.ts";
 import { normalizePublicTime, isFutureBusinessTime } from "../public-v2.ts";
@@ -172,12 +172,6 @@ function prepare(state: ActionInput, origin: Origin, value: unknown) {
     if (!action.sources.some(source => source.postId === item.postId)) action.sources.push({ postId: item.postId });
     action.sources.sort((a, b) => a.postId.localeCompare(b.postId));
   }
-  for (const action of after.actions) if (affected.has(action.event_id) && action.action === "confirm" && action.sources.length) {
-    const ids = new Set(action.sources.map(source => source.postId));
-    const prior = state.actions.find(row => row.id === action.id && row.action === "confirm" && row.sources.length);
-    const time = sourcedConfirmationTime(after.posts.filter(post => ids.has(post.id) && !post.context_only), prior?.time);
-    if (time) action.time = time;
-  }
   const lastSourceRemovals = after.actions.filter(action => !action.sources.length && state.actions.some(prior => prior.id === action.id && prior.sources.length > 0)).map(action => ({ actionId: action.id, eventId: action.event_id, message: "最后一条来源移除后删除动作，请核对事件当前影响范围" }));
   const deleted = new Set(lastSourceRemovals.map(action => action.actionId));
   after.actions = after.actions.filter(action => !deleted.has(action.id));
@@ -203,8 +197,11 @@ function prepare(state: ActionInput, origin: Origin, value: unknown) {
     if (remaining?.posts.length && ["progress", "amend"].includes(remaining.action.action)) standaloneFollowupIds.add(remaining.action.id);
   }
   if (after.actions.some(action => !action.sources.length && (action.action !== "confirm" || !action.time))) throw invalid("只有填写明确生效时间的确认动作可以没有来源");
-  for (const action of after.actions.filter(action => !action.sources.length)) {
-    if (isFutureBusinessTime(action.time!, new Date(Date.now()).toISOString())) throw invalid("实际生效时间不能在未来");
+  for (const action of after.actions.filter(action => action.action === "confirm" && affected.has(action.event_id))) {
+    const prior = state.actions.find(row => row.id === action.id);
+    if (prior?.action === "confirm" && stableJson(prior.time) === stableJson(action.time)) continue;
+    if (action.time.kind !== "instant") throw invalid("确认需要明确的实际生效时刻");
+    if (isFutureBusinessTime(action.time, new Date().toISOString())) throw invalid("实际生效时间不能在未来");
   }
   const retainedPostIds = new Set(command.sources.add.map(source => source.postId));
   for (const post of after.posts) if (retainedPostIds.has(post.id)) post.filtered_out = false;

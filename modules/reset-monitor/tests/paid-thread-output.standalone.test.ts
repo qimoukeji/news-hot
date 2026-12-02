@@ -7,7 +7,7 @@ const title = { en: "Quota reset", zh: "额度重置", "zh-Hant": "額度重置"
 const claim = {
   kind: "direct_reset", kindExplicit: true, action: "confirm", role: "action", real: true, invalidatesEvent: false,
   eventId: null, localEventKey: "new-1", existingActionId: null, excerpt: "We reset quotas.", title, summary: null,
-  timeExcerpt: null, scopeExcerpt: null,
+  time: null, timeExcerpt: null, scopeExcerpt: null,
   scope: { type: "unknown", note: null },
 };
 const unrelated = (postId: string) => ({ postId, title, summary: null, relevant: false, needsReview: false, reviewReason: null, actions: [] });
@@ -33,7 +33,7 @@ test("missing title and unknown scope go to review without erasing the supported
   }), title: null, needsReview: true, reviewReason: "已有疑问" };
   const clean = related("102", { ...claim, localEventKey: "new-2" });
   const result = paidThreadOutputSchema(input("101", "102")).parse({ posts: [damaged, clean] });
-  assert.equal(result.failedPostIds, undefined);
+  assert.equal(result.failedPosts, undefined);
   assert.deepEqual(result.posts[1], clean);
   const repaired = result.posts[0]!;
   assert.equal(repaired.needsReview, true);
@@ -49,7 +49,7 @@ test("only unrecognizable types are omitted; malformed details do not erase a re
     { ...claim, kind: undefined }, { ...claim, action: "complete" }, { ...claim, invalidatesEvent: true },
     { ...claim, eventId: "outside", localEventKey: null }, { ...claim, eventId: 42 }, claim,
     { kind: "reset_credit", action: "progress" })] });
-  assert.equal(result.failedPostIds, undefined);
+  assert.equal(result.failedPosts, undefined);
   assert.deepEqual(result.posts[0]!.actions.map(action => [action.kind, action.action, action.eventId, action.invalidatesEvent]), [
     ["direct_reset", "confirm", null, false], ["direct_reset", "confirm", "outside", false], ["reset_credit", "progress", null, false],
   ]);
@@ -57,20 +57,25 @@ test("only unrecognizable types are omitted; malformed details do not erase a re
   assert.match(result.posts[0]!.reviewReason!, /部分动作/);
 });
 
-test("valid claims default to confirmation when the action is unknown, null or omitted", () => {
+test("only an explicit unknown action defaults to confirmation", () => {
   const unknown = related("101", { ...claim, action: "unknown", excerpt: undefined, scopeExcerpt: undefined });
   const unset = related("102", { ...claim, action: null, excerpt: "" });
   const missing = related("103", { ...claim, action: undefined });
   const unfamiliar = related("104", { ...claim, action: "complete" });
-  const expected = { posts: [related("101", { ...claim, excerpt: "" }), related("102", { ...claim, excerpt: "" }), related("103", claim), related("104", claim)] };
-
-  assert.deepEqual(paidThreadOutputSchema(input("101", "102", "103", "104")).parse({ posts: [unknown, unset, missing, unfamiliar] }), expected);
+  const result = paidThreadOutputSchema(input("101", "102", "103", "104")).parse({ posts: [unknown, unset, missing, unfamiliar] });
+  assert.deepEqual(result.posts[0], related("101", { ...claim, excerpt: "" }));
+  for (const post of result.posts.slice(1)) {
+    assert.deepEqual(post.actions, []);
+    assert.equal(post.needsReview, true);
+    assert.match(post.reviewReason!, /动作类型/);
+  }
+  assert.equal(result.failedPosts, undefined);
   assert.equal(threadOutputSchema(["104"]).safeParse({ posts: [related("104", { ...claim, action: "amend", excerpt: "" })] }).success, false);
 });
 
 test("missing or malformed authenticity stays in review without a real action", () => {
   for (const real of [undefined, null, "maybe"]) {
-    const result = paidThreadOutputSchema(input("101")).parse({ posts: [related("101", { ...claim, action: undefined, real })] });
+    const result = paidThreadOutputSchema(input("101")).parse({ posts: [related("101", { ...claim, real })] });
     assert.equal(result.posts[0]!.needsReview, true);
     assert.match(result.posts[0]!.reviewReason!, /真实性/);
     assert.equal(result.posts[0]!.actions[0]!.real, false);
@@ -98,12 +103,60 @@ test("only exact unique targets with a recognizable result are returned", () => 
     related("103", { ...claim, action: 17 }), { ...unrelated("104"), actions: null },
     unrelated("105"), related("106"), { ...unrelated("107"), relevant: undefined },
   ] });
-  assert.deepEqual(result, { posts: [unrelated("105"), related("106")], failedPostIds: ["101", "102", "103", "104", "107"] });
+  assert.deepEqual(result, { posts: [unrelated("105"), related("106")], failedPosts: [
+    { postId: "101", reason: "模型响应未返回此帖的 postId" },
+    { postId: "102", reason: "模型响应重复返回此帖的 postId" },
+    ...["103", "104", "107"].map(postId => ({ postId, reason: "模型已返回此帖，但动作或相关性格式无效" })),
+  ] });
+});
+
+test("one paid result without an ID is matched by its action quote to the only target", () => {
+  const excerpt = "Resetting Gemini quota on AGY for all users";
+  const action = { ...claim, excerpt, scope: { type: "all_users", note: null }, scopeExcerpt: "for all users" };
+  const { postId, ...withoutId } = related("101", action);
+  const source = { posts: [withoutId] };
+  const facts = { targets: [{ ...material(postId), text: excerpt + " 🚀" }], context: [{ ...material("context"), text: "Pumped" }] };
+  assert.deepEqual(paidThreadOutputSchema(facts).parse(source), {
+    posts: [related(postId, action)], repairedFormat: true,
+  });
+  assert.equal("postId" in source.posts[0]!, false);
+  assert.equal(threadOutputSchema([postId]).safeParse(source).success, false);
+});
+
+test("single-target recovery requires one response, no conflicting ID and unique evidence for all actions", () => {
+  const facts = input("101");
+  const missing = { ...related("101", claim), postId: undefined };
+  const schema = paidThreadOutputSchema({ ...facts, context: [] });
+  for (const post of [
+    { ...missing, postId: "wrong" }, { ...missing, postId: 101 },
+    { ...missing, actions: [] }, { ...missing, actions: [{ ...claim, excerpt: "" }] },
+    { ...missing, actions: [{ ...claim, real: false }] },
+    { ...missing, actions: [claim, { ...claim, excerpt: "Only in a different post." }] },
+  ]) assert.equal(schema.parse({ posts: [post] }).posts.length, 0);
+  assert.equal(schema.parse({ posts: [missing, null] }).posts.length, 0);
+  assert.deepEqual(paidThreadOutputSchema(facts).parse({ posts: [missing] }), {
+    posts: [], failedPosts: [{ postId: "101", reason: "模型响应有结果缺少 postId，无法匹配此帖" }],
+  });
+});
+
+test("a result without an ID cannot displace a valid or invalid explicitly identified response", () => {
+  const clean = unrelated("103");
+  const source = { posts: [
+    { ...related("101", claim), postId: "" },
+    related("102", { ...claim, kind: null }),
+    clean,
+  ] };
+  assert.deepEqual(paidThreadOutputSchema(input("101", "102", "103")).parse(source), {
+    posts: [clean], failedPosts: [
+      { postId: "101", reason: "模型响应有结果缺少 postId，无法匹配此帖" },
+      { postId: "102", reason: "模型已返回此帖，但动作或相关性格式无效" },
+    ],
+  });
 });
 
 test("an empty posts list is a target-level failure; an unreadable envelope fails the schema", () => {
   const schema = paidThreadOutputSchema(input("101"));
-  assert.deepEqual(schema.parse({ posts: [] }), { posts: [], failedPostIds: ["101"] });
+  assert.deepEqual(schema.parse({ posts: [] }), { posts: [], failedPosts: [{ postId: "101", reason: "模型响应未返回此帖的 postId" }] });
   for (const value of [null, [], {}, { posts: null }, { posts: {} }, { posts: "[]" }]) {
     assert.equal(schema.safeParse(value).success, false);
   }

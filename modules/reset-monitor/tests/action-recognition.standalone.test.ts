@@ -4,7 +4,6 @@ import { test } from "node:test";
 import { actionRecognitionSchema, recognitionPrompt, threadRecognitionPrompt, threadOutputSchema, type Proposition } from "../backend/recognize.ts";
 import { inMonitor } from "../backend/context.ts";
 import { quotedInPost } from "../backend/assemble.ts";
-import { resolveEventExpression } from "../backend/public-v2-time.ts";
 import { backendDefinition as codex } from "../../codex-reset/backend-definition.ts";
 import { backendDefinition as claude } from "../../claude-reset/backend-definition.ts";
 import { backendDefinition as grok } from "../../grok-reset/backend-definition.ts";
@@ -38,7 +37,7 @@ test("thread output removes only the observed JSON-mode metadata and requires on
 test("recognition instructions distinguish banked issuance, present usability and redemption deadlines", () => inMonitor(claude, () => {
   const prompt = threadRecognitionPrompt();
   assert.match(prompt, /An official present offer of a banked reset to a stated audience is confirm/);
-  assert.match(prompt, /Use them anytime by March 8 belongs in the summary, with timeExcerpt=null/);
+  assert.match(prompt, /Use them anytime by March 8 belongs in the summary, with time=null/);
   assert.match(prompt, /root has exactly one key, posts/);
   const schema = JSON.parse(prompt.split("Required JSON Schema (field types, enum values and required keys are authoritative):\n")[1]!.split("\nReturn no extra keys.")[0]!);
   const properties = schema.properties.posts.items.properties.actions.items.properties;
@@ -135,17 +134,6 @@ test("all platforms exclude API credits, ordinary limit increases and routine re
   }
   assert.equal(claude.excludeProposition?.(proposition("You can still claim the one time bonus credit for cloud sessions.", "bonus_credit"), "You can still claim the one time bonus credit for cloud sessions."), null);
 });
-
-test("source time parsing preserves date/range precision, explicit zones and unknown vague times", () => {
-  const post = { text: "", published_at: "2026-10-23T12:00:00Z" };
-  assert.deepEqual(resolveEventExpression("Oct 24 at 3pm UTC", post, true, ""), { kind: "instant", at: "2026-10-24T15:00:00Z" });
-  assert.deepEqual(resolveEventExpression("Oct 24", post, true, ""), { kind: "date", date: "2026-10-24", timeZone: "UTC" });
-  assert.deepEqual(resolveEventExpression("Oct 24 from 2pm to 3pm UTC", post, true, ""), { kind: "range", from: "2026-10-24T14:00:00Z", through: "2026-10-24T15:00:00Z" });
-  assert.deepEqual(resolveEventExpression("soon", post, true, ""), { kind: "unknown" });
-  assert.deepEqual(resolveEventExpression("claim by Oct 24", post, true, ""), { kind: "unknown" });
-  assert.deepEqual(resolveEventExpression("claiming closed Oct 23 at 11:00 UTC", post, false, "", undefined, true), { kind: "instant", at: "2026-10-23T11:00:00Z" });
-});
-
 
 test("Claude generic follow-ups require a trusted existing bonus event before action evidence is checked", () => {
   const text = "The event has been cancelled.";

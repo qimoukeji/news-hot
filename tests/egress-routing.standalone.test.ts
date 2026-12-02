@@ -70,3 +70,16 @@ test("outbound URL preflight uses proxy DNS while refusing private destinations 
   await assert.rejects(assertOutboundUrl("https://127.0.0.1/webhook", { allowPrivateNetwork: false }), /Blocked/);
   assert.equal(proxyHits, after, "private destinations are rejected before connecting to the proxy");
 });
+
+test("Telegram proxy configuration is limited to the Bot API origin and leaves other routes alone", async () => {
+  const previous = config.telegramProxyUrl;
+  config.telegramProxyUrl = "socks5://127.0.0.1:9999";
+  try {
+    await assert.rejects(guardedFetch("https://api.telegram.org/botfixture/getMe", { route: "telegram" }), /TELEGRAM_PROXY_URL/);
+    await assert.rejects(guardedFetch("https://example.invalid/getMe", { route: "telegram" }), /Telegram Bot API origin/);
+    mock.get("https://domestic.invalid").intercept({ path: "/unchanged" }).reply(200, "feed");
+    assert.equal((await guardedFetch("https://domestic.invalid/unchanged")).text(), "feed");
+  } finally {
+    config.telegramProxyUrl = previous;
+  }
+});

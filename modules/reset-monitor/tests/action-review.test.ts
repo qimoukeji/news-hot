@@ -332,7 +332,7 @@ test("source-free confirmations use action review, retain identity and become of
   input = await loadActionInput();
   const upgraded = input.actions.find(action => action.id === manual.id)!;
   assert.equal(input.actions.length, 2); assert.equal(upgraded.sequence, manual.sequence);
-  assert.deepEqual(upgraded.sources, [{ postId: "review" }]); assert.deepEqual(upgraded.time, bt("2026-10-02T12:00:00.000Z"));
+  assert.deepEqual(upgraded.sources, [{ postId: "review" }]); assert.deepEqual(upgraded.time, bt("2026-10-02T10:00:00Z"));
   assert.equal(upgraded.title.zh, "官方确认"); assert.equal(currentUnsourcedConfirmation(input.events[0]!, input), null);
 }));
 
@@ -345,22 +345,24 @@ test("source-free actions require confirmation and time; retired verification co
   const detail = (await monitorEventDetail("event"))!;
   await assert.rejects(previewMonitorEventReview("event", { version: detail.version, reason: "test", verification: { outcome: "not_effective", time: { kind: "instant" as const, at: "2026-10-01T12:00:00.000Z" } } }));
   for (const time of ["2099-01-01", "2099-01-01T00:00:00Z", "2026-10-01T00:00:00Z/2099-01-01T00:00:00Z"]) {
-    await assert.rejects(previewMonitorEventReview("event", { version: detail.version, versions: detail.versions, reason: "test", actions: { create: [{ localKey: "future", eventId: "event", ...fields("confirm"), time: bt(time) }] } }), /不能在未来/);
+    const value = bt(time);
+    await assert.rejects(previewMonitorEventReview("event", { version: detail.version, versions: detail.versions, reason: "test", actions: { create: [{ localKey: "future", eventId: "event", ...fields("confirm"), time: value }] } }), value.kind === "instant" ? /不能在未来/ : /明确的实际生效时刻/);
   }
 }));
 
-test("review derives confirmation time from the final earliest source", async () => inMonitor(codex, async () => {
+test("review preserves an explicit confirmation time while adding and removing sources", async () => inMonitor(codex, async () => {
   await seed();
   const original = (await loadActionInput()).actions[0]!;
   await addPost("earlier", "2026-09-30T23:45:12Z");
   const later = await review({ actions: { update: [{ id: original.id, ...fields("confirm"), time: bt("2026-10-01T09:00:00Z") }] },
     sources: { add: [{ actionId: original.id, postId: "review" }] } }, "event");
-  assert.deepEqual(later.actionChanges[0]!.after!.time, original.time);
+  const effectiveTime = bt("2026-10-01T09:00:00Z");
+  assert.deepEqual(later.actionChanges[0]!.after!.time, effectiveTime);
   const earlier = await review({ sources: { add: [{ actionId: original.id, postId: "earlier" }] } }, "event");
-  assert.deepEqual(earlier.actionChanges[0]!.after!.time, bt("2026-09-30T23:45:12.000Z"));
+  assert.deepEqual(earlier.actionChanges[0]!.after!.time, effectiveTime);
   assert.deepEqual((await publicV2Snapshot()).events[0]!.time, earlier.actionChanges[0]!.after!.time);
   await review({ sources: { remove: [{ actionId: original.id, postId: "earlier" }] } }, "event");
-  assert.deepEqual((await publicV2Snapshot()).events[0]!.time, original.time);
+  assert.deepEqual((await publicV2Snapshot()).events[0]!.time, effectiveTime);
 }));
 
 test("an event without initial actions accepts a timed source-free initial confirmation", async () => inMonitor(codex, async () => {
@@ -401,5 +403,20 @@ test("upgrading a source-free confirmation preserves official completion across 
   input = await loadActionInput();
   assert.equal(input.actions.find(action => action.id === current.id)!.sequence, current.sequence);
   assert.equal(reduceEvent(input.events[0]!, input)!.status, "completed");
-  assert.deepEqual(reduceEvent(input.events[0]!, input)!.confirmedTime, bt("2026-10-03T12:00:00.000Z"));
+  assert.deepEqual(reduceEvent(input.events[0]!, input)!.confirmedTime, bt("2026-10-01T15:00:00Z"));
+}));
+
+test("administrator preview rejects a deadline or range as the time of a sourced confirmation", async () => inMonitor(codex, async () => {
+  await seed();
+  const detail = (await monitorEventDetail("event"))!;
+  const action = (await loadActionInput()).actions[0]!;
+  for (const time of [
+    { kind: "deadline", at: "2026-10-01T10:00:00Z" },
+    { kind: "range", from: "2026-10-01T09:00:00Z", through: "2026-10-01T10:00:00Z" },
+  ]) {
+    await assert.rejects(previewMonitorEventReview("event", {
+      version: detail.version, versions: detail.versions, actions: { update: [{ ...fields("confirm"), id: action.id, time }] },
+    }), /确认需要明确的实际生效时刻/);
+  }
+  assert.deepEqual((await loadActionInput()).actions[0]!.time, action.time);
 }));

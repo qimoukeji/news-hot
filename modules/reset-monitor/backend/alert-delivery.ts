@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sql, type Db } from "@aihot/backend/db";
+import { telegramApiOrigin } from "@aihot/backend/lib/http-fetch";
 import { shutdownSignal } from "@aihot/backend/lib/shutdown";
 import { BudgetExceededError, completeReceipt, paidRequest } from "@aihot/backend/providers/receipts";
 import { readAlertConfig, type AlertChannel } from "./alert-config.ts";
@@ -40,7 +41,7 @@ async function send(delivery: Delivery, request: AlertTransport): Promise<Result
     const target = config.telegram(alert.platform)!;
     const token = target.token.split(":").map(encodeURIComponent).join(":");
     const result = z.object({ ok: z.literal(true), result: z.object({ message_id: z.number() }) }).parse(
-      await request(`https://api.telegram.org/bot${token}/sendMessage`, { method: "POST", body: {
+      await request(`${telegramApiOrigin}/bot${token}/sendMessage`, { method: "POST", body: {
         chat_id: target.id, ...telegramEventTemplate(alert, site),
       } }));
     return { status: "sent", providerId: result.result.message_id };

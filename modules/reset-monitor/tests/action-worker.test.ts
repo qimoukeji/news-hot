@@ -401,7 +401,7 @@ test("an official reply can announce a new reset when its saved parent supplies 
 test("one post creates announce and confirm actions for one local event and discards forecast time on completion", async () => {
   const text = "We will reset usage at 15:00 UTC. All done.";
   const post = await addPost(codex, text);
-  const actions = [claim("We will reset usage at 15:00 UTC", { action: "announce", timeExcerpt: "at 15:00 UTC" }), claim("All done")];
+  const actions = [claim("We will reset usage at 15:00 UTC", { action: "announce", time: bt("2026-10-23T15:00:00Z"), timeExcerpt: "at 15:00 UTC" }), claim("All done")];
   await inMonitor(codex, () => applyRecognition(post.id, recognition(text, post.modelReceiptId, actions)));
   const input = await inMonitor(codex, () => loadActionInput()), snapshot = await inMonitor(codex, () => publicV2Snapshot());
   assert.equal(input.events.length, 1); assert.equal(input.actions.length, 2);
@@ -431,7 +431,7 @@ test("valid facts survive review flags while fabricated announcement evidence st
   const cases: Array<{ text: string; patch: Partial<Claim>; needsReview?: boolean; accepted: boolean; review: boolean }> = [
     { text: "We reset usage.", patch: {}, needsReview: true, accepted: true, review: true },
     { text: "We will reset usage.", patch: { action: "announce", excerpt: "We reset usage for everyone." }, accepted: false, review: true },
-    { text: "We will reset usage soon.", patch: { action: "announce", timeExcerpt: "soon" }, accepted: true, review: true },
+    { text: "We will reset usage soon.", patch: { action: "announce", time: { kind: "instant", at: "soon" }, timeExcerpt: "soon" }, accepted: true, review: true },
     { text: "We will reset usage for paid users.", patch: { action: "announce", scopeExcerpt: "for everyone" }, accepted: true, review: true },
     { text: "We reset usage.", patch: {}, accepted: true, review: false },
   ];
@@ -441,12 +441,12 @@ test("valid facts survive review flags while fabricated announcement evidence st
     await inMonitor(codex, () => applyRecognition(post.id, rec));
     const saved = (await inMonitor(codex, () => sourcePost(post.id)))!;
     assert.equal(saved.processing_status, value.review ? "needs_attention" : "processed");
-    if (value.patch.timeExcerpt === "soon") assert.match(saved.review_reason!, /预告时间无法解析/);
+    if (value.patch.timeExcerpt === "soon") assert.match(saved.review_reason!, /动作时间.*无效/);
     assert.deepEqual(saved.title, rec.title); assert.deepEqual(saved.summary, rec.summary);
     const input = await inMonitor(codex, () => loadActionInput());
     assert.equal(input.actions.some(action => action.sources.some(source => source.postId === post.id)), value.accepted);
     if (value.patch.timeExcerpt === "soon") assert.deepEqual(input.actions.find(action => action.sources.some(source => source.postId === post.id))!.time,
-      { kind: "instant", at: "2026-10-23T18:00:00Z" });
+      { kind: "deadline", at: "2026-10-23T23:59:59Z" });
   }
   assert.equal((await inMonitor(codex, () => loadActionInput())).actions.length, 4);
 });
@@ -865,16 +865,32 @@ test("official cancellation is terminal across later announcements and confirmat
   assert.equal((await update("Usage reset is still propagating for some accounts.", "progress", "2026-10-23T17:00:00Z")).status, "cancelled");
 });
 
-test("a model confirmation uses publication time even with a future excerpt", async () => {
-  const text = "We will reset usage tomorrow.";
-  const post = await addPost(codex, text);
-  await inMonitor(codex, () => applyRecognition(post.id, recognition(text, post.modelReceiptId,
-    [claim(text, { timeExcerpt: "tomorrow" })])));
-  const snapshot = await inMonitor(codex, () => publicV2Snapshot());
-  assert.equal((await inMonitor(codex, () => sourcePost(post.id)))!.processing_status, "processed");
-  assert.equal(snapshot.events[0]!.status, "completed");
-  assert.deepEqual(snapshot.events[0]!.time, bt(at));
-});
+test("paid recognition retains prospective confirmations for review without publishing or notifying", async () => inMonitor(codex, async () => {
+  enableTestAlerts(["CODEX"]);
+  try {
+    await initializeAlertBaselines([codex]);
+    const cases = [
+      { text: "We will reset usage tomorrow.", excerpt: "reset usage tomorrow", time: null, reason: /未来安排/ },
+      { text: "The usage reset is scheduled for tomorrow.", excerpt: "", time: null, reason: /未来安排/ },
+      { text: "明天会重置所有人的额度。", excerpt: "重置所有人的额度", time: null, reason: /未来安排/ },
+      { text: "We have reset usage.", excerpt: "We have reset usage", time: bt("2026-10-24T12:00:00Z"), reason: /晚于发帖/ },
+    ];
+    for (const value of cases) {
+      const post = await addPost(codex, value.text);
+      answers.set(post.id, recognition(value.text, post.modelReceiptId, [claim(value.excerpt, { time: value.time })]));
+      assert.equal((await processPending()).reviewed, 1);
+      const saved = (await sourcePost(post.id))!;
+      assert.equal(saved.processing_status, "needs_attention");
+      assert.match(saved.review_reason!, value.reason);
+      assert.equal((await sql`SELECT status FROM receipts WHERE id=${saved.model_receipt_id}`)[0]!.status, "completed");
+    }
+    const snapshot = await publicV2Snapshot();
+    assert.deepEqual(snapshot.events, []);
+    assert.equal(snapshot.resetTime, null);
+    assert.equal(snapshot.statistics.resetsLast30Days, 0);
+    assert.deepEqual([...await sql`SELECT key FROM monitor_state WHERE starts_with(key,'reset-alert:delivery:')`], []);
+  } finally { process.env.TELEGRAM_PUSH_ENABLED = "false"; }
+}));
 
 test("account-specific campaign closure does not change event state", async () => {
   const text = "My one-time bonus credit for cloud sessions has expired.";
@@ -905,7 +921,7 @@ test("reward closure, reopening and expiry are progress and preserve confirmatio
   for (const [index, text] of ["Bonus credit claim window has closed.", "Bonus credit claiming has reopened.", "The bonus credit has expired on Oct 23 at 14:45 UTC."].entries()) {
     const post = await addPost(claude, text, { publishedAt: `2026-10-23T${13 + index}:00:00Z` });
     await inMonitor(claude, () => applyRecognition(post.id, recognition(text, post.modelReceiptId,
-      [claim(text, { eventId, localEventKey: null, kind: "bonus_credit", action: "progress", timeExcerpt: index === 2 ? "expired on Oct 23 at 14:45 UTC" : null })])));
+      [claim(text, { eventId, localEventKey: null, kind: "bonus_credit", action: "progress", time: index === 2 ? bt("2026-10-23T14:45:00Z") : null, timeExcerpt: index === 2 ? "expired on Oct 23 at 14:45 UTC" : null })])));
     const snapshot = await inMonitor(claude, () => publicV2Snapshot());
     assert.equal((await inMonitor(claude, () => sourcePost(post.id)))!.processing_status, "processed");
     assert.equal(snapshot.events[0]!.status, "completed");
@@ -917,7 +933,7 @@ test("reward closure, reopening and expiry are progress and preserve confirmatio
   const futureText = "The bonus credit has expired on Oct 24 at 11:00 UTC.";
   const future = await addPost(claude, futureText, { publishedAt: "2026-10-23T16:00:00Z" });
   await inMonitor(claude, () => applyRecognition(future.id, recognition(futureText, future.modelReceiptId,
-    [claim(futureText, { eventId, localEventKey: null, kind: "bonus_credit", action: "progress", timeExcerpt: "expired on Oct 24 at 11:00 UTC" })])));
+    [claim(futureText, { eventId, localEventKey: null, kind: "bonus_credit", action: "progress", time: bt("2026-10-24T11:00:00Z"), timeExcerpt: "expired on Oct 24 at 11:00 UTC" })])));
   assert.equal((await inMonitor(claude, () => sourcePost(future.id)))!.processing_status, "needs_attention");
   const deadlineText = "Bonus credit claim window will close on Oct 24.";
   const deadline = await addPost(claude, deadlineText, { publishedAt: "2026-10-23T17:00:00Z" });
@@ -940,7 +956,7 @@ for (const kind of ["direct_reset", "reset_credit", "bonus_credit"] as const) {
         [claim(text, { eventId, localEventKey: null, kind, action: "amend", invalidatesEvent: true })])));
       assert.equal((await inMonitor(definition, () => sourcePost(post.id)))!.processing_status, "needs_attention", text);
     }
-    const text = "The event has been cancelled.";
+    const text = "The event has been cancelled. There will be no reset.";
     const post = await addPost(definition, text, { publishedAt: "2026-10-23T13:00:00Z" });
     await inMonitor(definition, () => applyRecognition(post.id, recognition(text, post.modelReceiptId,
       [claim(text, { eventId, localEventKey: null, kind, action: "amend", invalidatesEvent: true })])));

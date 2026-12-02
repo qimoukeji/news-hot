@@ -11,5 +11,5 @@ export function fixture(type: ActionInput["events"][number]["type"] = "direct_re
 export function addAction(input: ActionInput, id: string, action: ActionRow["action"], publishedAt: string, patch: Partial<ActionRow> = {}) {
   const postId = `${id}-source`;
   input.posts.push({ ...input.posts[0]!, id: postId, published_at: publishedAt, url: `https://example.test/${postId}` });
-  input.actions.push({ ...input.actions[0]!, id, sequence: Math.max(...input.actions.map(action => action.sequence)) + 1, action, time: defaultActionTime(action, publishedAt, Date.parse(publishedAt)), sources: [{ postId }], ...patch });
+  input.actions.push({ ...input.actions[0]!, id, sequence: Math.max(...input.actions.map(action => action.sequence)) + 1, action, time: defaultActionTime(action, publishedAt), sources: [{ postId }], ...patch });
 }

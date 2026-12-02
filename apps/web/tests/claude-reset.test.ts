@@ -213,6 +213,7 @@ for (const product of platforms) test(`${product.product} loads a full month onc
     const cards = list.locator("article");
     const more = list.getByRole("button", { name: "显示更多", exact: true });
     await expect(cards).toHaveCount(3);
+    await page.locator('[role="dialog"][aria-label="搜索"]').waitFor({ state: "attached" });
     const firstTitles = await cards.locator("h3").allTextContents();
     const initialQueries = fixture.requests.filter(path => path.startsWith(`${product.list}?`));
     assert.equal(initialQueries.length, 1);

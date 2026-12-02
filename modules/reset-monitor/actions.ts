@@ -119,27 +119,17 @@ export function translated(
 }
 export const iso = (value: Date | string) => new Date(value).toISOString();
 /** Defaults are chosen once on write and never recomputed by readers. */
-export function defaultActionTime(action: ActionKind, publishedAt: Date | string, now = Date.now()): BusinessTime {
-  const sourceAt = publishedAt instanceof Date ? iso(publishedAt) : Temporal.Instant.from(publishedAt).toString();
-  if (action === "announce") {
-    const boundary = `${sourceAt.slice(0, 10)}T18:00:00.000Z`;
-    return { kind: "instant", at: now > Date.parse(boundary) ? `${sourceAt.slice(0, 10)}T23:59:00.000Z` : boundary };
-  }
-  if (action !== "amend") return { kind: "instant", at: sourceAt };
-  const publication = Temporal.Instant.from(publishedAt instanceof Date ? sourceAt : publishedAt);
-  const sameDay = Temporal.Instant.from(`${sourceAt.slice(0, 10)}T10:00:00Z`);
-  const at = Temporal.Instant.compare(publication, sameDay) > 0 ? sameDay.add({ hours: 24 }) : sameDay;
-  return { kind: "instant", at: at.toString({ fractionalSecondDigits: 3 }) };
+export function defaultActionTime(action: ActionKind, publishedAt: Date | string): BusinessTime {
+  const at = publishedAt instanceof Date ? iso(publishedAt) : Temporal.Instant.from(publishedAt).toString();
+  return action === "announce" ? { kind: "deadline", at: `${at.slice(0, 10)}T23:59:59Z` } : { kind: "instant", at };
 }
-export function sourcedConfirmationTime(posts: Iterable<{ published_at: Date | string }>, prior?: BusinessTime): Extract<BusinessTime, { kind: "instant" }> | null {
+export function sourcedConfirmationTime(posts: Iterable<{ published_at: Date | string }>): Extract<BusinessTime, { kind: "instant" }> | null {
   let at: string | null = null;
   for (const post of posts) {
-    const publication = post.published_at instanceof Date ? iso(post.published_at) : post.published_at;
-    const normalized = publication.endsWith("Z") ? publication : Temporal.Instant.from(publication).toString();
-    if (at === null || Temporal.Instant.compare(normalized, at) < 0) at = normalized;
+    const publication = post.published_at instanceof Date ? iso(post.published_at) : Temporal.Instant.from(post.published_at).toString();
+    if (at === null || Temporal.Instant.compare(publication, at) < 0) at = publication;
   }
-  if (at === null) return null;
-  return prior?.kind === "instant" && Temporal.Instant.compare(prior.at, at) === 0 ? prior : { kind: "instant", at };
+  return at === null ? null : { kind: "instant", at };
 }
 export function sourcedActions(event: EventRow, input: ActionInput) {
   return input.actions

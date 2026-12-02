@@ -90,13 +90,14 @@ for (const product of platforms) test(`${product.product} edits a source-less co
     assert.deepEqual(fixture.writes[0]!.body.sources, { add: [], remove: [] });
     await addSources(page, "官方帖子摘要");
     await dialog(page).getByLabel("动作标题（中文）").fill("额度活动状态确认");
-    await expect(dialog(page).getByLabel("业务时间", { exact: true })).toHaveValue("2026-10-23 00:30");
-    await expect(dialog(page).getByLabel("业务时间", { exact: true })).not.toBeEditable();
+    await expect(dialog(page).getByLabel("业务时间", { exact: true })).toHaveValue("instant");
+    await dialog(page).getByLabel("时间时区", { exact: true }).selectOption("UTC");
+    await dialog(page).getByLabel("业务时刻", { exact: true }).fill("2026-10-22T15:00");
     await expect(dialog(page).getByLabel("变更预览")).toHaveCount(0);
     await preview(page);
     const body = fixture.writes.at(-1)!.body;
     assert.equal(body.actions.update[0].id, "confirm-action");
-    assert.deepEqual(body.actions.update[0].time, instant(at));
+    assert.deepEqual(body.actions.update[0].time, instant("2026-10-22T15:00:00Z"));
     assert.deepEqual(body.sources.add, [{ actionId: "confirm-action", postId: "post-1" }]);
     await dialog(page).getByRole("button", { name: "确认提交", exact: true }).click();
     await expect(dialog(page)).toHaveCount(0);
@@ -130,7 +131,7 @@ for (const product of platforms) test(`${product.product} adds actions in a dial
     const body = fixture.writes[0]!.body;
     assert.equal(fixture.writes[0]!.path, `${product.api}/events/event-1/review/preview`);
     assert.equal(body.actions.create[0].eventId, "event-1");
-    assert.deepEqual(body.actions.create[0].time, instant(at));
+    assert.deepEqual(body.actions.create[0].time, dayInstant("2026-10-23"));
     assert.deepEqual(body.sources.add, [{ actionKey: "new-action", postId: "post-1" }, { actionKey: "new-action", postId: "post-2" }]);
     assert.deepEqual(body.events, { create: [], update: [] });
     assert.deepEqual(body.orders, []);
@@ -472,6 +473,10 @@ for (const colorScheme of ["light", "dark"] as const) for (const width of [320, 
     const [actionBounds, timeBounds] = await Promise.all([form.getByLabel("动作", { exact: true }).boundingBox(), form.getByLabel("业务时间", { exact: true }).boundingBox()]);
     assert.ok(actionBounds && timeBounds && Math.abs(actionBounds.y - timeBounds.y) < 1 && actionBounds.x + actionBounds.width <= timeBounds.x);
     await form.getByLabel("动作", { exact: true }).selectOption("confirm");
+    assert.deepEqual(await form.getByLabel("业务时间", { exact: true }).locator("option").allTextContents(), ["请选择时间", "具体时刻"]);
+    await form.getByLabel("动作", { exact: true }).selectOption("announce");
+    await form.getByLabel("动作标题（中文）").fill("额度活动预告");
+    await addSources(page, "官方帖子摘要");
     await form.getByLabel("业务时间", { exact: true }).selectOption("range");
     assert.deepEqual(await form.getByLabel("时间时区", { exact: true }).locator("option").allTextContents(), ["太平洋时间", "UTC", "北京时间"]);
     await form.getByRole("button", { name: "预览影响", exact: true }).click();

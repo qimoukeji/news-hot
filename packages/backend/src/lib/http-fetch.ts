@@ -1,7 +1,7 @@
 // Outbound HTTP for collectors, the image proxy and the paid APIs: SSRF guard, routing, limits.
 import net from "node:net";
 import { addAbortListener } from "node:events";
-import { Agent, ProxyAgent, fetch as undiciFetch, type Dispatcher } from "undici";
+import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { config } from "../config.ts";
 import { assertPublicUrl, guardedLookup } from "./url.ts";
 import { createEgressProxy, createEgressResolver, OUTBOUND_HTTP_OPTIONS } from "./egress-proxy.ts";
@@ -15,28 +15,44 @@ import { DEPLOYMENT, SITE } from "@aihot/site";
  * hosts, are connected here instead, so the
  * connect-time address check still applies. A name sent through the proxy is resolved through it too
  * (egress-proxy.ts), and the tunnel goes to the checked address. "direct" is for paid APIs called
- * straight (Dajiala) and the site's own addresses.
+ * straight (Dajiala) and the site's own addresses. "telegram" uses its own proxy when configured.
  */
-export type EgressRoute = "egress" | "direct";
+export type EgressRoute = "egress" | "direct" | "telegram";
+export const telegramApiOrigin = "https://api.telegram.org";
 
-let proxyAgent: ProxyAgent | null = null;
+const proxyConnections = new Map<string, { resolve: ReturnType<typeof createEgressResolver>; agent?: Dispatcher }>();
 let directAgent: Agent | null = null;
-let resolveEgress: ReturnType<typeof createEgressResolver> | null = null;
 
-function egressResolver() {
-  return resolveEgress ??= createEgressResolver(config.egressProxyUrl!);
+function proxyConnection(proxyUrl: string) {
+  let connection = proxyConnections.get(proxyUrl);
+  if (!connection) {
+    connection = { resolve: createEgressResolver(proxyUrl) };
+    proxyConnections.set(proxyUrl, connection);
+  }
+  return connection;
 }
 
-function proxied(url: URL, route: EgressRoute): boolean {
-  if (route !== "egress" || !config.egressProxyUrl) return false;
+function proxyFor(url: URL, route: EgressRoute): string | null {
+  if (route === "telegram") {
+    if (url.origin !== telegramApiOrigin) throw new Error("Telegram route requires the Telegram Bot API origin");
+    if (config.telegramProxyUrl) {
+      const proxy = URL.parse(config.telegramProxyUrl);
+      if (!proxy || !["http:", "https:"].includes(proxy.protocol) || proxy.pathname !== "/" || proxy.search || proxy.hash) {
+        throw new Error("TELEGRAM_PROXY_URL must be an HTTP or HTTPS CONNECT proxy URL");
+      }
+      return config.telegramProxyUrl;
+    }
+  }
+  if (route === "direct" || !config.egressProxyUrl) return null;
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return net.isIP(host) === 0 && !host.endsWith(".cn") && !host.endsWith(".local") && !DEPLOYMENT.directFetchHosts.includes(host);
+  return net.isIP(host) === 0 && !host.endsWith(".cn") && !host.endsWith(".local") && !DEPLOYMENT.directFetchHosts.includes(host)
+    ? config.egressProxyUrl : null;
 }
 
-function dispatcherFor(viaProxy: boolean, allowPrivate: boolean): Dispatcher | undefined {
-  if (viaProxy) {
-    proxyAgent ??= createEgressProxy(config.egressProxyUrl!, egressResolver());
-    return proxyAgent;
+function dispatcherFor(proxyUrl: string | null, allowPrivate: boolean): Dispatcher | undefined {
+  if (proxyUrl) {
+    const connection = proxyConnection(proxyUrl);
+    return connection.agent ??= createEgressProxy(proxyUrl, connection.resolve);
   }
   if (allowPrivate) return undefined;
   // Direct connections resolve through the guarded lookup: the address actually dialled is checked.
@@ -70,9 +86,9 @@ export interface GuardedResponse {
 
 /** Preflight uses the same resolver and routing as the eventual guarded request. */
 export function assertOutboundUrl(input: string, opts: Pick<GuardedFetchOptions, "route" | "allowPrivateNetwork"> = {}) {
-  const route = opts.route ?? "egress";
+  const proxyUrl = proxyFor(new URL(input), opts.route ?? "egress");
   return assertPublicUrl(input, opts.allowPrivateNetwork ?? config.allowPrivateNetworkFetch,
-    proxied(new URL(input), route) ? egressResolver() : undefined);
+    proxyUrl ? proxyConnection(proxyUrl).resolve : undefined);
 }
 
 /** How the collectors introduce themselves: the site's own crawler name and address (site/site.ts). */
@@ -100,7 +116,7 @@ export async function guardedFetch(input: string, opts: GuardedFetchOptions = {}
       headers: Object.fromEntries(headers),
       body: requestBody,
       redirect: "manual",
-      dispatcher: dispatcherFor(proxied(url, route), opts.allowPrivateNetwork ?? config.allowPrivateNetworkFetch),
+      dispatcher: dispatcherFor(proxyFor(url, route), opts.allowPrivateNetwork ?? config.allowPrivateNetworkFetch),
       signal,
     });
     if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.get("location")) {

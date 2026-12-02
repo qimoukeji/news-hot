@@ -32,6 +32,7 @@ function bodyFor(id: string, existingEventId: string | null = null): ActionRecog
     actions: id === "104" ? [] : [{ eventId: existingEventId, localEventKey: existingEventId ? null : "reset-group", existingActionId: null,
       kind: "direct_reset", kindExplicit: true, action: id === "103" ? "confirm" : "announce", invalidatesEvent: false,
       real: true, role: "action", excerpt: post.text, title: local(`Reset ${id}`), summary: local(`Reset summary ${id}`),
+      time: id === "102" ? { kind: "instant", at: "2026-10-29T10:00:00Z" } : null,
       timeExcerpt: id === "102" ? "Oct 29 at 10:00 UTC" : null,
       scope: { type: "unknown", note: null }, scopeExcerpt: null }] };
 }
@@ -177,8 +178,10 @@ test("manual edits while the model is running are preserved and no partial group
   const before = model.hits(); await processPending(); assert.equal(model.hits(), before);
 }));
 
-test("an output missing one target retains the other actions without repurchasing", async () => inMonitor(codex, async () => {
-  await seed(["101", "102", "103"]); omitLastTarget = true;
+for (const missingId of [false, true]) test(`an output ${missingId ? "without the target ID" : "missing one target"} preserves other actions without repurchasing`, async () => inMonitor(codex, async () => {
+  await seed(["101", "102", "103"]);
+  if (missingId) adjustOutput = id => id === "103" ? { postId: undefined } : {};
+  else omitLastTarget = true;
   const before = model.hits();
   const result = await processPending();
   assert.equal(result.reviewed, 0);
@@ -188,8 +191,23 @@ test("an output missing one target retains the other actions without repurchasin
   const saved = await loadActionInput();
   assert.equal(saved.events.length, 1); assert.equal(saved.actions.length, 2);
   assert.ok(saved.posts.filter(post => post.id !== "103").every(post => post.processing_status === "processed"));
-  assert.equal(saved.posts.find(post => post.id === "103")!.processing_status, "failed");
+  const failed = saved.posts.find(post => post.id === "103")!;
+  assert.equal(failed.processing_status, "failed");
+  assert.match(failed.review_reason!, missingId ? /缺少 postId/ : /未返回此帖的 postId/);
+  assert.ok(saved.actions.every(action => action.sources.every(source => source.postId !== failed.id)));
   assert.equal((await sql`SELECT status FROM receipts WHERE purpose='monitor.recognize'`)[0].status, "completed");
+  await processPending(); assert.equal(model.hits() - before, 1);
+}));
+
+test("a single target with a matching action quote is saved despite a missing postId", async () => inMonitor(codex, async () => {
+  await seed(["101"]);
+  adjustOutput = () => ({ postId: undefined });
+  const before = model.hits();
+  const result = await processPending();
+  assert.equal(result.processed, 1); assert.equal(result.failed, 0); assert.equal(result.schemaFailures, 1);
+  const saved = await loadActionInput();
+  assert.equal(saved.posts[0]!.processing_status, "processed");
+  assert.deepEqual(saved.actions[0]!.sources, [{ postId: "101" }]);
   await processPending(); assert.equal(model.hits() - before, 1);
 }));
 
@@ -227,8 +245,8 @@ test("JSON-mode metadata cannot discard a connected group's valid and unrelated 
 test("a real card action with unknown classification confirms at publication and reviews unsupported scope", async () => inMonitor(codex, async () => {
   await seed(["101", "104"]);
   await sql`UPDATE monitor_source_posts SET text='To all the ChatGPT Business teams out there. We have two small things for you, a banked reset and fast mode at no extra charge through Dec 31. Have fun!' WHERE monitor_id='codex' AND id='101'`;
-  adjustOutput = (id, body) => id === "101" ? { actions: [{ ...body.actions[0]!, kind: "reset_credit", action: "complete",
-    excerpt: undefined, timeExcerpt: "through Dec 31", scope: { type: "selected_users", note: local("ChatGPT Business users") },
+  adjustOutput = (id, body) => id === "101" ? { actions: [{ ...body.actions[0]!, kind: "reset_credit", action: "unknown",
+    excerpt: undefined, time: null, timeExcerpt: "through Dec 31", scope: { type: "selected_users", note: local("ChatGPT Business users") },
     scopeExcerpt: undefined }] } : {};
 
   const result = await processPending();
@@ -257,7 +275,7 @@ test("an incomplete response never publishes a default confirmation", async () =
   const input = await loadActionInput();
   const [post] = input.posts;
   assert.equal(post!.processing_status, "needs_attention");
-  assert.match(post!.review_reason!, /真实性/);
+  assert.match(post!.review_reason!, /动作类型/);
   assert.equal(input.actions.length, 0);
   assert.equal(input.events.length, 0);
 }));
@@ -290,11 +308,11 @@ test("a confirmation flagged by the model is visible and can be corrected on the
   const before = model.hits(); await processPending(); assert.equal(model.hits(), before);
 }));
 
-test("official banked-reset activation upgrades the existing inferred confirmation and anchors the overview", async () => inMonitor(codex, async () => {
+test("official banked-reset activation upgrades the inferred confirmation at publication without an explicit clock", async () => inMonitor(codex, async () => {
   await seed(["106"]);
   const first = (await sourcePost("106"))!;
   const announce = bodyFor("106");
-  await applyOfflineRecognition(first.id, { ...announce, actions: [{ ...announce.actions[0]!, kind: "reset_credit", timeExcerpt: "Thursday" }] }, first.version);
+  await applyOfflineRecognition(first.id, { ...announce, actions: [{ ...announce.actions[0]!, kind: "reset_credit", time: { kind: "instant", at: "2026-11-12T18:00:00Z" }, timeExcerpt: "Thursday" }] }, first.version);
   await sweepConfirmationResults([codex], Date.parse("2026-11-12T18:00:01Z"));
   const before = await publicV2Snapshot(Date.parse(posts["105"].at));
   const [event] = before.events;
@@ -318,7 +336,9 @@ test("official banked-reset activation upgrades the existing inferred confirmati
   const official = completed!.updates.find(action => action.id === inferred.id)!;
   assert.equal(official.action, "confirm");
   assert.deepEqual(official.sources.map(source => source.postId), ["105"]);
-  assert.equal(snapshot.resetTime, new Date(posts["105"].at).toISOString());
+  const publishedAt = new Date(posts["105"].at).toISOString();
+  assert.deepEqual(official.time, { kind: "instant", at: publishedAt });
+  assert.equal(snapshot.resetTime, publishedAt);
   assert.equal(snapshot.statistics.cardsLast30Days, 1);
 }));
 

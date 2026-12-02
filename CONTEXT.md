@@ -54,6 +54,6 @@ _避免_：重置卡、个人已到账
 
 ## 业务时间
 
-事件和动作 `time` 必填，只保存 `instant`、`range`、`deadline`。预告只有日期或星期时保存该日 18:00 UTC 的 instant；只有截止日期时保存该日 18:00 UTC 的 deadline；范围缺开始时刻时，当天及之前取发帖时刻，未来日期取 08:00 UTC，缺结束时刻取 18:00 UTC，准确时刻优先。完全没有时间的预告取发帖 UTC 日期 18:00，首次处理已过点取同日 23:59，保存后不重算。解析异常取发帖 UTC 日期 18:00，保留事件动作并进入 needs_attention，不因时间问题丢弃或另挂事件。有来源 confirm 一律使用确认帖发布时间；progress 缺时间用发帖时刻，amend 缺时间用不早于发帖时刻的最近一个 10:00 UTC。详见 [时间写入规则](docs/reset-monitor-time-normalization.md)。
+事件和动作 `time` 必填，只保存 `instant`、`range`、`deadline`。预告只有日期或星期时取该日 18:00 UTC，保留时刻或截止语义。范围缺开始时刻时，当天及之前取发帖时刻，未来日期取 08:00 UTC，缺结束时刻取 18:00 UTC，已知钟点优先。无可定位时间的预告保存发帖 UTC 日期 23:59:59 的 `deadline`，其他动作默认用发帖时刻。官方确认优先采用可核验的实际生效时刻，缺失时用确认帖的发帖时刻。未来安排及晚于发帖的实际生效时刻留待核对。已有官方确认仅补来源时保留原时刻。详见 [时间写入规则](docs/reset-monitor-time-normalization.md)。
 
 `BusinessTime` 是事件与动作已经确定的业务时间，仅含 instant、range、deadline。有效预告的 announcedResetTime 直接取预告动作 time，无预告时为 null。自动推定确认取 instant/deadline 的 at 或 range 的 through，保存新的 instant；不改原预告。`resetTime` 是最新有效确认的单点时间，`predictedResetTime` 为该点加典型间隔，两者为 UTC ISO 字符串或 null。发布时间与业务时间分别表达。

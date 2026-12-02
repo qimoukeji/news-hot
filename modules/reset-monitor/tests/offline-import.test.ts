@@ -2,7 +2,6 @@ import "../../../tests/setup.ts";
 import assert from "node:assert/strict";
 import { after, mock, test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -13,13 +12,8 @@ import { backendDefinition as grok } from "../../grok-reset/backend-definition.t
 import { inMonitor, isAuthor } from "../backend/context.ts";
 import { RESET_MONITORS } from "@aihot/site/reset-monitors";
 
-const originalPath = process.env.PATH;
-for (const directory of [".data/local-preview/reset-monitor-postgres/clients", ".data/local-preview/reset-monitor-postgres/package/native/bin"]) {
-  const absolute = path.resolve(directory);
-  if (existsSync(path.join(absolute, process.platform === "win32" ? "pg_restore.exe" : "pg_restore"))) process.env.PATH = `${absolute}${path.delimiter}${process.env.PATH ?? ""}`;
-}
 Object.assign(process.env, { COLLECT_ENABLED: "false", MODEL_CALLS_ENABLED: "false", RESEND_PUSH_ENABLED: "false", TELEGRAM_PUSH_ENABLED: "false", FEISHU_CONTENT_PUSH_ENABLED: "false", FEISHU_INTERNAL_ENABLED: "false", INDEXNOW_SUBMIT_ENABLED: "false" });
-after(async () => { process.env.PATH = originalPath; await closeDb(); });
+after(closeDb);
 const at = "2026-10-10T12:00:00.000Z", text = "We reset usage.", account = "thsottiaux";
 type Recognition = NonNullable<Extract<OfflineBundle["sources"][number], { status: "observed" }>["recognition"]>;
 function recognized(): Recognition {

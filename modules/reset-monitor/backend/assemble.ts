@@ -3,12 +3,13 @@ import { sql, type Db } from "@aihot/backend/db";
 import { completeReceipt } from "@aihot/backend/providers/receipts";
 import { monitor, isAuthor } from "./context.ts";
 import { sourcePost, loadActionInput, saveAcceptedPost, markPostReview, markPostFailure, StalePostWork, lockActionRecords, rowVersion, type ActionDraft, type EventWrite } from "./action-store.ts";
-import { actionEvidence, quotedInPost, bankedRoundCounts } from "./evidence.ts";
+import { actionEvidence, quotedInPost, bankedRoundCounts, prospectiveConfirmation } from "./evidence.ts";
 export { quotedInPost } from "./evidence.ts";
 import { recognizedScope } from "./recognition-scope.ts";
 import { relatedContextEvents, uniqueContextEvent, uniqueRoundContextEvent } from "./context-association.ts";
-import { reduceEvent, type ActionKind, type ActionInput, type SourcePostRow } from "../actions.ts";
-import { hasExplicitAnnouncementClock, resolveActionTime } from "./public-v2-time.ts";
+import { currentUnsourcedConfirmation, defaultActionTime, reduceEvent, type ActionKind, type ActionInput, type SourcePostRow } from "../actions.ts";
+import { isFutureBusinessTime } from "../public-v2.ts";
+import { recognizedActionTime, sameBusinessTime } from "./recognized-time.ts";
 import { actionRecognitionSchema, type ActionRecognition, type ActionRecognitionBody, type Proposition, type ThreadRecognition } from "./recognize.ts";
 import { postContext, needsReplyContext } from "./post-context.ts";
 
@@ -20,9 +21,9 @@ export interface Applied {
 function explicitLifecycle(claim: ActionRecognition["actions"][number]) {
   if (!claim.invalidatesEvent) return true;
   if (claim.invalidatesEvent && claim.action !== "amend") return false;
-  const text = claim.excerpt;
-  if (/\?|\b(?:if|unless|will|soon|tomorrow|might|maybe|not|never|my|your)\b|如果|尚未|还未|我的|你的/i.test(text)) return false;
-  return /\b(?:cancelled|canceled|withdrawn|scrapped|no (?:reset|credits?)|won['’]t (?:reset|grant|issue))\b|取消|撤回|不再发放|不再發放/i.test(text);
+  return (claim.excerpt.match(/[^.!?。！？]+[.!?。！？]?/g) ?? []).some(sentence =>
+    !/\?|\？|\b(?:if|unless|will|soon|tomorrow|might|maybe|not|never|my|your)\b|如果|尚未|还未|我的|你的/i.test(sentence)
+    && /\b(?:cancelled|canceled|withdrawn|scrapped|no (?:reset|credits?)|won['’]t (?:reset|grant|issue))\b|取消|撤回|不再发放|不再發放/i.test(sentence));
 }
 
 /** All accepted state changes enter through an action with this post as evidence. */
@@ -39,7 +40,8 @@ export async function applyOfflineRecognition(postId: string, body: unknown, exp
 export async function applyRecognitionGroup(targets: SourcePostRow[], context: SourcePostRow[], baseline: ActionInput, recognition: ThreadRecognition,
   options: { db?: Db; preserveReceipt?: boolean } = {}): Promise<Applied> {
   const targetIds = new Set(targets.map(post => post.id));
-  const returned = [...recognition.posts.map(post => post.postId), ...(recognition.failedPostIds ?? [])];
+  const failedPosts = recognition.failedPosts ?? [];
+  const returned = [...recognition.posts.map(post => post.postId), ...failedPosts.map(post => post.postId)];
   if (returned.length !== targetIds.size || new Set(returned).size !== targetIds.size || returned.some(id => !targetIds.has(id)))
     throw Object.assign(new Error("识别组目标不完整"), { statusCode: 400 });
   if (options.preserveReceipt) for (const post of recognition.posts) for (const claim of post.actions) {
@@ -65,7 +67,8 @@ export async function applyRecognitionGroup(targets: SourcePostRow[], context: S
     for (const post of targets) {
       const result = recognition.posts.find(result => result.postId === post.id);
       if (!result) {
-        await markPostFailure(post.id, rowVersion(post), recognition.receiptId, tx, "模型响应缺少此帖或无法辨认其动作");
+        const failure = failedPosts.find(failed => failed.postId === post.id)!;
+        await markPostFailure(post.id, rowVersion(post), recognition.receiptId, tx, failure.reason);
         continue;
       }
       const affected = await applyRecognitionBody(post.id, result, rowVersion(post), recognition.receiptId, tx, localEvents, result.reviewReason,
@@ -106,15 +109,21 @@ async function applyRecognitionBody(postId: string, recognition: ActionRecogniti
   const reasons: string[] = missingReplyContext ? ["回复缺少可核验的父帖或引用上下文"] : [];
   const blockedPost = !recognition.relevant && recognition.actions.length > 0;
   const standaloneFollowups = new Set<string>();
-  const refineAnnouncementIds = new Set<string>();
-  const processingNow = Date.now();
+  const verifiedTimes = new Map<string, ActionDraft["time"] | null>();
+  const publication = post.published_at instanceof Date ? post.published_at.toISOString() : post.published_at;
+  const confirmationNeedsReview = (excerpt: string, time: ActionDraft["time"]) => {
+    if (prospectiveConfirmation(excerpt, text)) reasons.push("原帖只说明未来安排，无法确认已生效");
+    else if (isFutureBusinessTime(time, publication)) reasons.push("确认的实际生效时间晚于发帖时刻");
+    else return false;
+    return true;
+  };
   if (paidBaseline && !recognition.relevant && recognition.actions.some(action => action.real)) reasons.push("模型相关性与识别动作不一致");
   if (recognition.needsReview && reviewDetail) reasons.push(reviewDetail);
-  function planClaim(original: ActionRecognitionBody["actions"][number]) {
+  function planClaim(original: ActionRecognitionBody["actions"][number]): "accepted" | "review" | "invalid-link" | undefined {
     const claim = structuredClone(original);
     const confirmation = claim.action === "confirm";
     if (confirmation && !claim.real) return;
-    const rejectLink = (reason: string) => { reasons.push(reason); return false; };
+    const rejectLink = (reason: string) => { reasons.push(reason); return "invalid-link" as const; };
     const earlierSource = claim.existingActionId?.startsWith("source:") && earlierTargets?.has(claim.existingActionId.slice(7))
       ? claim.existingActionId.slice(7) : null;
     if (paidBaseline && (claim.eventId && !paidBaseline.events.some(event => event.id === claim.eventId)
@@ -215,17 +224,20 @@ async function applyRecognitionBody(postId: string, recognition: ActionRecogniti
       }
       claim.existingActionId = candidates[0]!.id;
     }
+    const prior = claim.existingActionId ? input.actions.find(action => action.id === claim.existingActionId)
+      : target && confirmation ? currentUnsourcedConfirmation(target, input) : null;
     if (claim.existingActionId) {
-      const prior = input.actions.find(action => action.id === claim.existingActionId);
-      if (!prior || prior.event_id !== eventId || prior.action !== claim.action || prior.invalidates_event !== claim.invalidatesEvent) {
+      const confirmationTimeCorrection = prior?.action === "confirm" && claim.action === "amend" && !claim.invalidatesEvent && claim.time != null;
+      if (!prior || prior.event_id !== eventId || (!confirmationTimeCorrection && prior.action !== claim.action) || prior.invalidates_event !== claim.invalidatesEvent) {
         return rejectLink("重复事实没有匹配的已有动作");
       }
     }
-    const resolvedTime = resolveActionTime(claim, { text, published_at: post.published_at }, target ? new Date(target.created_at).toISOString() : undefined, processingNow);
+    const action = prior?.action ?? claim.action;
+    const resolvedTime = recognizedActionTime({ ...claim, action }, { text, published_at: post.published_at });
+    if (action === "confirm" && confirmationNeedsReview(claim.excerpt, resolvedTime.time)) return "review";
     if (resolvedTime.issue) reasons.push(resolvedTime.issue);
     const time = resolvedTime.time;
-    const prior = claim.existingActionId ? input.actions.find(action => action.id === claim.existingActionId)! : null;
-    // A repeated fact only adds a source; changing an accepted audience requires a sourced amendment.
+    // A linked time correction may change the clock. Scope changes still require a new sourced amendment.
     const initial = !target && !events.has(eventId);
     const updatesScope = claim.action === "amend" && !claim.invalidatesEvent && claim.scopeExcerpt !== null && claim.scope.type !== "unknown";
     if (!prior && (initial || updatesScope)) {
@@ -235,30 +247,54 @@ async function applyRecognitionBody(postId: string, recognition: ActionRecogniti
       else if (!issue) events.set(eventId, { ...(events.get(eventId) ?? { id: eventId }), scope });
     }
     if (claim.localEventKey) localEvents.set(claim.localEventKey, eventId);
-    const refineTime = prior?.action === "announce" && claim.action === "announce" && claim.timeExcerpt !== null
-      && !resolvedTime.issue && hasExplicitAnnouncementClock(claim.timeExcerpt) && JSON.stringify(prior.time) !== JSON.stringify(time);
-    if (refineTime) refineAnnouncementIds.add(prior!.id);
-    drafts.push(prior ? { id: prior.id, eventId, action: prior.action, title: prior.title,
-      summary: prior.summary, time: refineTime ? time : prior.time, invalidatesEvent: prior.invalidates_event }
-      : { eventId, action: claim.action, title: claim.title, summary: claim.summary, time, invalidatesEvent: claim.invalidatesEvent });
+    if (prior) {
+      const earlierTime = verifiedTimes.get(prior.id);
+      if (claim.time != null && !resolvedTime.issue) {
+        if (earlierTime === undefined) verifiedTimes.set(prior.id, time);
+        else if (earlierTime && !sameBusinessTime(earlierTime, time)) {
+          verifiedTimes.set(prior.id, null);
+          reasons.push("同一来源为同一动作返回了不同时间");
+        }
+      }
+      const verifiedTime = verifiedTimes.get(prior.id);
+      const upgrading = prior.action === "confirm" && !prior.sources.length;
+      const draftIndex = drafts.findIndex(draft => draft.id === prior.id);
+      if (upgrading && verifiedTime === null) {
+        if (draftIndex !== -1) drafts.splice(draftIndex, 1);
+        return "review";
+      }
+      let savedTime = prior.time;
+      if (verifiedTime && !sameBusinessTime(verifiedTime, prior.time)) savedTime = verifiedTime;
+      if (upgrading && verifiedTime === undefined) savedTime = defaultActionTime("confirm", post.published_at);
+      const existingDraft = drafts[draftIndex];
+      if (existingDraft) existingDraft.time = savedTime;
+      else {
+        drafts.push({ id: prior.id, eventId, action: prior.action, title: upgrading ? claim.title : prior.title,
+          summary: upgrading ? claim.summary : prior.summary, time: savedTime, invalidatesEvent: prior.invalidates_event });
+      }
+    } else drafts.push({ eventId, action: claim.action, title: claim.title, summary: claim.summary, time, invalidatesEvent: claim.invalidatesEvent });
     acceptedClaims.push(claim);
+    return "accepted";
   }
   for (const claim of recognition.actions) {
     const confirmation = claim.action === "confirm";
     if (confirmation && missingReplyContext) continue;
-    const count = drafts.length, before = reasons.length;
-    const linkRejected = (!paidBaseline || !blockedPost) && !missingReplyContext && planClaim(claim) === false;
-    if (confirmation && linkRejected) continue;
-    if (!paidBaseline || drafts.length !== count || !claim.real || !monitor().eventKinds.includes(claim.kind)) continue;
+    const before = reasons.length;
+    const result = (!paidBaseline || !blockedPost) && !missingReplyContext ? planClaim(claim) : undefined;
+    if (result === "accepted" || result === "review" || confirmation && result === "invalid-link") continue;
+    if (!paidBaseline || !claim.real || !monitor().eventKinds.includes(claim.kind)) continue;
 
     // Preserve a model action without attaching an unverified update to an existing event.
+    const { time, issue } = recognizedActionTime(claim, { text, published_at: post.published_at });
+    if (confirmation && confirmationNeedsReview(claim.excerpt, time)) continue;
     if (reasons.length === before) reasons.push("模型识别动作的事实或关联需要复核");
+    // Evidence for a specific prior action or cancellation cannot start a separate event.
+    if (claim.existingActionId || claim.invalidatesEvent) continue;
     const key = claim.localEventKey && JSON.stringify(["review", claim.kind, claim.localEventKey]);
     const proposed = claim.localEventKey ? localEvents.get(claim.localEventKey) : undefined;
     const sameNewGroup = proposed && events.get(proposed)?.type === claim.kind ? proposed : undefined;
     const eventId = sameNewGroup ?? (key ? localEvents.get(key) : undefined) ?? randomUUID();
     const initial = !events.has(eventId) && !input.events.some(event => event.id === eventId);
-    const { time, issue } = resolveActionTime(claim, { text, published_at: post.published_at }, undefined, processingNow);
     if (issue) reasons.push(issue);
     if (initial) {
       const scope = recognizedScope(claim, text);
@@ -280,10 +316,11 @@ async function applyRecognitionBody(postId: string, recognition: ActionRecogniti
   }
   let eventIds: string[];
   const reviewReason = recognition.needsReview || reasons.length ? [...new Set(reasons)].join("；") || "部分事件关联或事实仍需复核" : null;
+  const verifiedTimeUpdateIds = new Set([...verifiedTimes].filter(([, time]) => time !== null).map(([id]) => id));
   try {
     eventIds = await transaction(async db => {
       const affected = await saveAcceptedPost(postId, { title: recognition.title, summary: recognition.summary, actions: drafts, events: [...events.values()], receiptId, expectedVersion: version,
-        filteredOut: monitor().collection.resetOnly && recognition.relevant === false, reviewReason, standaloneFollowups, refineAnnouncementIds }, db);
+        filteredOut: monitor().collection.resetOnly && recognition.relevant === false, reviewReason, standaloneFollowups, verifiedTimeUpdateIds }, db);
       await finish(db);
       return affected;
     });

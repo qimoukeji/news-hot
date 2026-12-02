@@ -7,7 +7,6 @@ import { businessTimeSchema, normalizePublicTime, compareBusinessTime, businessT
 import { projectPublicV2 } from "../backend/public-v2.ts";
 import { paginatePublicV2, parsePublicV2Query, PublicV2QueryError } from "../backend/public-v2-list.ts";
 import { inferredConfirmation, inferredConfirmationTime, inferenceBoundary } from "../backend/confirmation.ts";
-import { resolveActionTime } from "../backend/public-v2-time.ts";
 import { fixture } from "./action-fixture.ts";
 
 test("overview instants require UTC timestamp strings and reject all object and imprecise forms", () => {
@@ -139,29 +138,6 @@ test("a normalized announcement confirms at its saved UTC boundary", () => {
   assert.equal(platformOverviewSchema.safeParse({ ...platform, announcedResetTime: "11月02日 18:00:00" }).success, false);
   assert.equal(platformOverviewSchema.safeParse({ ...platform, announcedResetTime: null }).success, true);
   assert.equal(platformOverviewSchema.safeParse({ ...platform, hasAnnouncement: true }).success, false);
-});
-
-test("calendar dates and weekdays without a source zone both infer at 18:00 UTC", () => {
-  for (const text of ["11 月 12 日重置", "周四重置", "Reset on Nov 12", "Reset on Thursday"]) {
-    const { time, issue } = resolveActionTime({ action: "announce", invalidatesEvent: false, timeExcerpt: text },
-      { text, published_at: "2026-11-11T12:00:00Z" });
-    assert.equal(issue, null);
-    assert.deepEqual(time, { kind: "instant", at: "2026-11-12T18:00:00Z" });
-    const input = fixture();
-    Object.assign(input.actions[0]!, { action: "announce", time });
-    assert.equal(inferredConfirmation(input.events[0]!, input, Date.parse("2026-11-12T17:59:59.999Z")), null);
-    const result = inferredConfirmation(input.events[0]!, input, Date.parse("2026-11-12T18:00:00Z"));
-    assert.deepEqual(result?.time, { kind: "instant", at: "2026-11-12T18:00:00Z" });
-  }
-});
-
-test("recognition normalizes calendar dates and preserves explicit deadlines", () => {
-  const date = resolveActionTime({ action: "announce", invalidatesEvent: false, timeExcerpt: "Nov 2, 2026 PT" },
-    { text: "We will reset usage on Nov 2, 2026 PT.", published_at: "2026-10-31T12:00:00Z" });
-  assert.deepEqual(date, { time: { kind: "instant", at: "2026-11-02T18:00:00Z" }, issue: null });
-  const deadline = resolveActionTime({ action: "announce", invalidatesEvent: false, timeExcerpt: "before Nov 2, 2026 at 3pm UTC" },
-    { text: "We will reset usage before Nov 2, 2026 at 3pm UTC.", published_at: "2026-10-31T12:00:00Z" });
-  assert.deepEqual(deadline, { time: { kind: "deadline", at: "2026-11-02T15:00:00Z" }, issue: null });
 });
 
 test("cursor pagination preserves nanosecond order and rejects pre-structure cursors", () => {

@@ -28,11 +28,11 @@ for (const definition of [codex, claude, grok]) test(`${definition.monitorId}: t
   assert.equal(confirmation.title.zh, "已到预告时间");
   assert.equal((await publicV2Snapshot()).events[0]!.updates.find(update => update.id === confirmation.id)!.sources.length, 0);
   await sweepConfirmationResults([definition]); assert.equal((await loadActionInput()).actions.length, 2);
-  const completed = "2026-10-10T13:00:00Z";
+  const completed = "2026-10-10T11:00:00Z";
   await sql.begin(async db => writePostActions(db, (await sourcePost("source", db))!, [{ eventId: "event", action: "confirm", title: properName("Officially confirmed"), summary: null, time: bt(completed) }]));
   input = await loadActionInput(); assert.equal(input.actions.length, 2);
   const upgraded = input.actions.find(action => action.id === confirmation.id)!;
-  assert.deepEqual(upgraded.sources, [{ postId: "source" }]); assert.deepEqual(upgraded.time, bt(new Date(at).toISOString())); assert.equal(upgraded.sequence, confirmation.sequence);
+  assert.deepEqual(upgraded.sources, [{ postId: "source" }]); assert.deepEqual(upgraded.time, bt(completed)); assert.equal(upgraded.sequence, confirmation.sequence);
   assert.equal(reduceEvent(input.events[0]!, input)!.status, "completed");
   assert.equal(JSON.stringify(await publicV2Snapshot()).includes('"confirmation":'), false);
 }));

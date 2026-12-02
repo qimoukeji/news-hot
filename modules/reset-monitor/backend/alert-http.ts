@@ -1,4 +1,4 @@
-import { guardedFetch } from "@aihot/backend/lib/http-fetch";
+import { guardedFetch, telegramApiOrigin } from "@aihot/backend/lib/http-fetch";
 import { ProviderRejectedError } from "@aihot/backend/providers/receipts";
 import { sql } from "@aihot/backend/db";
 
@@ -21,7 +21,7 @@ export const requestAlertProvider: AlertTransport = async (url, options) => {
   let response;
   try {
     response = await guardedFetch(url, { method: options.method ?? "GET", maxRedirects: 0, timeoutMs: 5_000,
-      maxBytes: 128 * 1024, allowPrivateNetwork: false, route: "egress",
+      maxBytes: 128 * 1024, allowPrivateNetwork: false, route: new URL(url).origin === telegramApiOrigin ? "telegram" : "egress",
       headers: { "content-type": "application/json", ...options.headers },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }) });
   } catch { throw new Error("Notification provider connection failed"); }

@@ -26,7 +26,7 @@ test("a thread accepts available reset credits without treating their usage dead
     reviewReason: null, title: localized(postId === "805" ? "Reset credits available" : "Product feature"), summary: null,
     actions: postId === "805" ? [{ eventId: null, localEventKey: "card-issuance", existingActionId: null, kind: "reset_credit", kindExplicit: true,
       action: "confirm", invalidatesEvent: false, real: true, role: "action", excerpt: text, title: localized("Reset credits available"),
-      summary: localized("Pro users receive two resets and Team users receive one, usable by March 8."), timeExcerpt: "by March 8",
+      summary: localized("Pro users receive two resets and Team users receive one, usable by March 8."), time: null, timeExcerpt: null,
       scope: { type: "selected_users", note: localized("Eligible subscribers") }, scopeExcerpt: text }] : [] })) });
   const before = await loadActionInput();
   const result = await applyRecognitionGroup(ids.map(id => before.posts.find(post => post.id === id)!), [], { ...before, events: [], actions: [] },

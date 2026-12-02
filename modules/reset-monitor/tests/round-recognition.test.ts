@@ -117,7 +117,7 @@ function assertHistory(input: ActionInput) {
   assert.deepEqual(secondActions.map(action => ({ action: action.action, sources: action.sources })), [
     { action: "announce", sources: [{ postId: firstRound.id }] }, { action: "confirm", sources: [{ postId: secondRound.id }] },
   ]);
-  assert.deepEqual(secondActions[0]!.time, { kind: "instant", at: "2026-11-01T23:59:00.000Z" }, "the remaining round uses its own publication date default");
+  assert.deepEqual(secondActions[0]!.time, { kind: "deadline", at: "2026-11-01T23:59:59Z" }, "the remaining round uses its own publication date default");
   assert.equal(second.scope!.type, "unknown");
   assert.deepEqual(reduceEvent(first, input)!.confirmedTime, { kind: "instant", at: firstRound.at });
   assert.deepEqual(reduceEvent(second, input)!.confirmedTime, { kind: "instant", at: secondRound.at });
@@ -142,8 +142,8 @@ for (const timing of ["together", "separately"] as const) test(`independent bank
     assert.equal(midway.events.length, 2);
     const pending = midway.events.find(event => event.id !== initial.event.id)!;
     assert.equal(reduceEvent(pending, midway)!.status, "announced");
-    assert.deepEqual(reduceEvent(pending, midway)!.time, { kind: "instant", at: "2026-11-01T23:59:00.000Z" });
-    assert.deepEqual(midway.actions.find(action => action.event_id === pending.id)!.time, { kind: "instant", at: "2026-11-01T23:59:00.000Z" });
+    assert.deepEqual(reduceEvent(pending, midway)!.time, { kind: "deadline", at: "2026-11-01T23:59:59Z" });
+    assert.deepEqual(midway.actions.find(action => action.event_id === pending.id)!.time, { kind: "deadline", at: "2026-11-01T23:59:59Z" });
     await seed([secondRound, unrelated[1]!]);
     await processPending();
   }
@@ -225,14 +225,14 @@ test("a remaining round does not borrow the previous round's audience or schedul
   const audience = "affected subscribers", timeExcerpt = "tomorrow at 6pm UTC";
   const first = { ...original, text: "We will grant banked resets to affected subscribers tomorrow at 6pm UTC." };
   const initial = await acceptOriginal(first, {
-    scope: { type: "selected_users", note: localized("Affected subscribers") }, scopeExcerpt: audience, timeExcerpt,
+    scope: { type: "selected_users", note: localized("Affected subscribers") }, scopeExcerpt: audience, time: { kind: "instant", at: "2026-11-02T18:00:00Z" }, timeExcerpt,
   });
   assert.equal(initial.event.scope!.type, "selected_users");
   assert.notEqual(initial.action.time, null);
   await seed([firstRound]); await processPending();
   const input = await loadActionInput(), next = input.events.find(event => event.id !== initial.event.id)!;
   assert.deepEqual(next.scope, scopeForWrite());
-  assert.deepEqual(reduceEvent(next, input)!.time, { kind: "instant", at: "2026-11-01T23:59:00.000Z" });
+  assert.deepEqual(reduceEvent(next, input)!.time, { kind: "deadline", at: "2026-11-01T23:59:59Z" });
   assert.deepEqual(input.events.find(event => event.id === initial.event.id)!.scope, initial.event.scope);
 }));
 
@@ -293,7 +293,7 @@ test("a completed final round retains an extra model announcement separately for
   assert.deepEqual(fromFinal.map(action => action.action).sort(), ["announce", "confirm"]);
   assert.equal(fromFinal.find(action => action.action === "confirm")!.event_id, second.id);
   const extra = fromFinal.find(action => action.action === "announce")!;
-  assert.deepEqual(extra.time, { kind: "instant", at: "2026-11-01T23:59:00.000Z" });
+  assert.deepEqual(extra.time, { kind: "deadline", at: "2026-11-01T23:59:59Z" });
   assert.ok(!before.events.some(event => event.id === extra.event_id));
   assert.equal(reduceEvent(saved.events.find(event => event.id === second.id)!, saved)!.status, "completed");
   assert.equal((await sourcePost(secondRound.id))!.processing_status, "needs_attention", "the unsupported proposal remains visible for review");
