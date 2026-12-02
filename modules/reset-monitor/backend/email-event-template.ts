@@ -14,7 +14,7 @@ function eventTime(value: PublicTime): string {
 }
 
 /** Inline styles and presentation tables keep event emails independent of website CSS. */
-export function emailEventTemplate(payload: ResetAlert, origin: string) {
+export function emailEventTemplate(payload: ResetAlert, page: URL) {
   const platform = platformLabel(payload.platform);
   const action = actions[payload.action];
   const title = payload.event?.title.en ?? action;
@@ -25,7 +25,7 @@ export function emailEventTemplate(payload: ResetAlert, origin: string) {
   const times = payload.event
     ? [["Event time", eventTime(payload.event.time)], ["Latest update", timestamp(payload.event.updates[0].publishedAt)]]
     : [["Notice time", timestamp(payload.occurredAt)]];
-  const url = `${origin}/${payload.platform}`;
+  const url = page.href;
   const subject = `${platform} · ${title.replace(/\s+/g, " ").trim()}`;
   const unsubscribe = "{{{RESEND_UNSUBSCRIBE_URL}}}";
   const text = [

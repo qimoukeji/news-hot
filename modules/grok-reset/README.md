@@ -28,6 +28,6 @@
 | 总览与事件列表 | `/api/v2/overview`、`/api/v2/grok-resets` |
 | MCP | 带站点前缀的 `get_grok_resets` |
 
-站点只经 HTTP 获取 v2，日历显式传 `timeZone=Asia/Shanghai`，时间线展示动作及全部来源。Agent、MCP、飞书和 Webhook 使用同一投影。监控 v1、旧站点快照及轮询接口删除，无兼容模式，详见[公共额度接口 v2](../../docs/reset-monitor-v2.md)。
+站点只经 HTTP 获取 v2，日历显式传 `timeZone=Asia/Shanghai`，时间线展示动作及全部来源。Agent、MCP、飞书和公共通知 使用同一投影。监控 v1、旧站点快照及轮询接口删除，无兼容模式，详见[公共额度接口 v2](../../docs/reset-monitor-v2.md)。
 
 所有读写限定 `monitor_id='grok'`，公开只读，后台仅管理员。转换先停旧写入、验证备份并核验指纹，完成前不启动新 worker，见[部署说明](../../docs/deploy.md#动作模型与-v2-切换)。测试样本为模拟，尚未完成真实公告准确率验证。开发测试只连本地假服务及独立测试库，不自动执行生产转换、真实采集、推送或部署。

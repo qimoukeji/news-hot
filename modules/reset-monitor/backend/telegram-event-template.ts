@@ -23,13 +23,11 @@ function clipped(value: string, budget: number) {
 }
 
 /** A compact alert with a native quote and every original link supplied by the latest action. */
-export function telegramEventTemplate(payload: ResetAlert, origin: string) {
+export function telegramEventTemplate(payload: ResetAlert, page: URL) {
   const platform = platformLabel(payload.platform);
   const title = `${platform} Resets Alert`;
   const status = headline(payload);
-  const site = new URL(origin);
-  const siteLabel = site.hostname.replace(/^www\./, "");
-  const page = new URL(`/${payload.platform}`, site).href;
+  const siteLabel = page.hostname.replace(/^www\./, "");
   const update = payload.event?.updates[0];
   const quote = payload.event && update
     ? [...new Set([update.title.en, payload.event.title.en, update.summary?.en ?? payload.event.summary?.en].filter((value): value is string => !!value))].join("\n\n")
@@ -41,7 +39,7 @@ export function telegramEventTemplate(payload: ResetAlert, origin: string) {
     const label = `${isX ? "View on X" : "View original"}${sources.length > 1 ? ` (${index + 1})` : ""}`;
     return { label, html: `<a href="${escapeHtml(source.url)}">${label}</a>` };
   });
-  const footer = [...links.map(link => link.html), `Tracked by <a href="${escapeHtml(page)}">${escapeHtml(siteLabel)}</a>`].join(" · ");
+  const footer = [...links.map(link => link.html), `Tracked by <a href="${escapeHtml(page.href)}">${escapeHtml(siteLabel)}</a>`].join(" · ");
   const footerText = [...links.map(link => link.label), `Tracked by ${siteLabel}`].join(" · ");
   const budget = 4096 - title.length - status.length - footerText.length - 6;
   if (budget < 1) throw new Error("Telegram source links exceed the message limit");

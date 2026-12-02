@@ -22,7 +22,6 @@ export function alertOrigin(raw: string | undefined) {
 
 export function readAlertConfig() {
   const origin = alertOrigin(config.siteUrl);
-  const whenReset = alertOrigin(setting("WHEN_RESET_SITE_URL") ?? "https://www.whenreset.news");
   const apiKey = setting("RESEND_API_KEY"), from = setting("RESEND_FROM"), segmentId = setting("RESEND_SEGMENT_ID");
   const linkSecret = setting("NOTIFICATION_LINK_SECRET");
   const mail = process.env.RESEND_PUSH_ENABLED === "true" && apiKey && from && segmentId ? { apiKey, from, segmentId } : null;
@@ -50,15 +49,15 @@ export function readAlertConfig() {
     return settings && origin && linkSecret && linkSecret.length >= 32 ? { ...settings, origin, linkSecret } : null;
   }
   function destination(platform: string, channel: AlertChannel) {
-    if (!whenReset) return null;
+    if (!origin) return null;
     if (channel === "email") {
       const target = email(platform);
-      return target ? sha256(stableJson([whenReset, target.from, target.segmentId, target.topicId])) : null;
+      return target ? sha256(stableJson([origin, target.from, target.segmentId, target.topicId])) : null;
     }
     const target = telegram(platform);
-    return target ? sha256(stableJson([whenReset, target.id, target.url])) : null;
+    return target ? sha256(stableJson([origin, target.id, target.url])) : null;
   }
-  return { origin, whenReset, email, subscription, telegram, destination };
+  return { origin, email, subscription, telegram, destination };
 }
 
 export function publicAlertConfig(platforms: readonly string[], config = readAlertConfig()): PublicAlertConfig {

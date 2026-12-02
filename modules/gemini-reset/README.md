@@ -10,4 +10,3 @@
 | 管理后台 | `/admin/gemini-reset` |
 | 总览与事件接口 | `/api/v2/overview`、`/api/v2/gemini-resets` |
 | Agent 与 MCP | `/api/v2/agent/gemini-resets`、`get_gemini_resets` |
-| Webhook 平台标识 | `gemini` |

@@ -6,6 +6,7 @@ import fastify from "fastify";
 import { after, beforeEach, test } from "node:test";
 import { sql, closeDb } from "@aihot/backend/db";
 import { config, REPO_ROOT } from "@aihot/backend/config";
+import { SITE } from "@aihot/site";
 import { RESET_MONITOR_BACKENDS } from "@aihot/site/reset-monitor-backends";
 import { registerResetAlerts } from "../api/alerts.ts";
 import { initializeAlertBaselines, captureAlertEvent, refreshAlertBaseline } from "../backend/alert-events.ts";
@@ -17,10 +18,10 @@ import { enableTestAlerts } from "./alert-fixture.ts";
 import { applyAlertCutover, inspectAlertCutover } from "../scripts/alert-cutover.ts";
 import { createAlertsServer } from "../alerts-server.ts";
 
-const origin = "https://news.example.invalid", whenReset = "https://when-reset.example.invalid";
+const origin = "https://news.example.invalid", foreignOrigin = "https://external.example.invalid";
 const at = "2026-11-30T00:00:00.000Z";
 const settings = {
-  WHEN_RESET_SITE_URL: whenReset, RESEND_PUSH_ENABLED: "true", RESEND_API_KEY: "synthetic",
+  RESEND_PUSH_ENABLED: "true", RESEND_API_KEY: "synthetic",
   RESEND_FROM: "alerts@example.invalid", RESEND_SEGMENT_ID: "audience",
   NOTIFICATION_LINK_SECRET: "synthetic-confirmation-secret-for-tests",
   RESEND_TOPIC_CODEX: "topic-codex", RESEND_TOPIC_GEMINI: "topic-gemini",
@@ -36,7 +37,7 @@ beforeEach(async () => {
 });
 after(() => closeDb());
 
-test("both sites share confirmation limits, and a token changes only its platform topic", async () => {
+test("subscriptions require the site origin, and a token changes only its platform topic", async () => {
   let now = Date.parse(at), unsubscribed = false;
   const calls: Parameters<AlertTransport>[] = [];
   const request: AlertTransport = async (...args) => {
@@ -46,22 +47,26 @@ test("both sites share confirmation limits, and a token changes only its platfor
   };
   const app = fastify();
   registerResetAlerts(app, RESET_MONITOR_BACKENDS, { request, now: () => now });
-  const submit = (from: string, email: string, platform = "gemini") => app.inject({ method: "POST", url: "/api/reset-alerts/email",
-    headers: { origin: from }, payload: { email, platforms: [platform] } });
-  const confirm = (token: string) => app.inject({ method: "POST", url: "/api/reset-alerts/email/confirm", headers: { origin }, payload: { token } });
+  const submit = (from: string | undefined, email: string, platform = "gemini") => app.inject({ method: "POST", url: "/api/reset-alerts/email",
+    headers: from ? { origin: from } : {}, payload: { email, platforms: [platform] } });
+  const confirm = (token: string, from = origin) => app.inject({ method: "POST", url: "/api/reset-alerts/email/confirm",
+    headers: { origin: from }, payload: { token } });
   try {
     const channels = await app.inject("/api/reset-alerts/config");
     assert.deepEqual(channels.json().email, { codex: true, gemini: true });
     assert.equal(channels.json().telegram["claude-code"], "https://t.me/test_claude");
     assert.equal((await app.inject("/api/admin/reset-subscriptions")).statusCode, 404);
-    assert.equal((await submit("https://untrusted.invalid", "first@example.invalid")).statusCode, 403);
-    assert.equal((await submit(whenReset, "first@example.invalid")).statusCode, 200);
-    const mail = calls[0]![1].body as { text: string };
+    assert.equal((await submit(foreignOrigin, "first@example.invalid")).statusCode, 403);
+    assert.equal((await submit(undefined, "first@example.invalid")).statusCode, 403);
+    assert.equal((await submit(origin, "first@example.invalid")).statusCode, 200);
+    const mail = calls[0]![1].body as { subject: string; text: string };
+    assert.equal(mail.subject, `Confirm your ${SITE.name} subscription`);
     const token = /#token=([\w-]+)/.exec(mail.text)![1]!;
     assert.ok(mail.text.includes(origin + "/reset-alerts/email/confirm"));
     const blocked = await submit(origin, "FIRST@example.invalid", "codex");
     assert.equal(blocked.statusCode, 429);
     assert.equal(blocked.headers["retry-after"], "600");
+    assert.equal((await confirm(token, foreignOrigin)).statusCode, 403);
     assert.equal(calls.length, 1);
     assert.equal((await confirm(token)).statusCode, 200);
     assert.deepEqual(calls.at(-1)![1].body, [{ id: "topic-gemini", subscription: "opt_in" }]);
@@ -114,18 +119,24 @@ test("business alerts are deduplicated across sweeps and isolate delivery failur
   const request: AlertTransport = async (url, options) => {
     if (url === "https://api.resend.com/broadcasts") {
       email++;
-      const body = options.body as { topic_id: string; html: string };
+      const body = options.body as { topic_id: string; html: string; text: string };
       assert.ok(["topic-codex", "topic-gemini"].includes(body.topic_id));
+      const path = body.topic_id === "topic-codex" ? "/codex-reset" : "/gemini-reset";
+      assert.ok(body.text.includes(new URL(path, origin).href));
       assert.match(body.html, /RESEND_UNSUBSCRIBE_URL/);
       return { id: "broadcast-" + email };
     }
+    const body = options.body as { chat_id: string; text: string };
+    const path = `/${body.chat_id.replace("@test_", "")}-reset`;
+    assert.ok(body.text.includes(new URL(path, origin).href));
     telegram++;
     throw new AlertProviderError(401);
   };
-  const first = await sweepAlertDeliveries(request), second = await sweepAlertDeliveries(request);
+  const first = await sweepAlertDeliveries(RESET_MONITOR_BACKENDS, request);
+  const second = await sweepAlertDeliveries(RESET_MONITOR_BACKENDS, request);
   assert.equal(first.sent + second.sent, 8);
   assert.equal(first.failed + second.failed, 16);
-  assert.deepEqual(await sweepAlertDeliveries(request), { sent: 0, failed: 0, unknown: 0, skipped: 0 });
+  assert.deepEqual(await sweepAlertDeliveries(RESET_MONITOR_BACKENDS, request), { sent: 0, failed: 0, unknown: 0, skipped: 0 });
   assert.equal(email, 8);
   assert.equal(telegram, 16);
 });
@@ -168,19 +179,34 @@ test("a restarted sender does not retry a completed or interrupted delivery", as
   }
   await sql`UPDATE monitor_state SET value=value || '{"status":"sending"}',updated_at=now()
     WHERE starts_with(key,'reset-alert:delivery:interrupted:')`;
-  const first = await sweepAlertDeliveries(async url => url.includes("resend.com")
+  const first = await sweepAlertDeliveries(RESET_MONITOR_BACKENDS, async url => url.includes("resend.com")
     ? { id: "synthetic-broadcast" } : { ok: true, result: { message_id: 1 } });
   assert.deepEqual(first, { sent: 2, failed: 0, unknown: 0, skipped: 0 });
   await sql`UPDATE monitor_state SET updated_at=now()-interval '3 minutes'
     WHERE starts_with(key,'reset-alert:delivery:interrupted:')`;
   const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
     import { closeDb } from "@aihot/backend/db";
+    import { RESET_MONITOR_BACKENDS } from "@aihot/site/reset-monitor-backends";
     import { sweepAlertDeliveries } from "./modules/reset-monitor/backend/alert-delivery.ts";
     let calls = 0;
     try {
-      const result = await sweepAlertDeliveries(async () => { calls++; throw new Error("Unexpected repeat"); });
+      const result = await sweepAlertDeliveries(RESET_MONITOR_BACKENDS, async () => { calls++; throw new Error("Unexpected repeat"); });
       console.log(JSON.stringify({ calls, result }));
     } finally { await closeDb(); }
   `], { cwd: REPO_ROOT, timeout: 30_000 });
   assert.deepEqual(JSON.parse(stdout), { calls: 0, result: { sent: 0, failed: 0, unknown: 2, skipped: 0 } });
+});
+
+test("deliveries queued for a previous site address are skipped without sending", async () => {
+  config.siteUrl = foreignOrigin;
+  await initializeAlertBaselines(RESET_MONITOR_BACKENDS);
+  const codex = RESET_MONITOR_BACKENDS.find(definition => definition.monitorId === "codex")!;
+  await seed("codex", "previous-destination");
+  await inMonitor(codex, () => sql.begin(db => captureAlertEvent(db, "previous-destination")));
+  config.siteUrl = origin;
+
+  const result = await sweepAlertDeliveries(RESET_MONITOR_BACKENDS, async () => {
+    throw new Error("Unexpected delivery to the previous destination");
+  });
+  assert.deepEqual(result, { sent: 0, failed: 0, unknown: 0, skipped: 2 });
 });

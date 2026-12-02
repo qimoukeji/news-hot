@@ -16,7 +16,7 @@ export function registerResetAlerts(app: FastifyInstance, definitions: readonly 
     app.post(confirm ? "/api/reset-alerts/email/confirm" : "/api/reset-alerts/email", { bodyLimit: 4096 }, async (request, reply) => {
       const config = readAlertConfig();
       reply.header("Cache-Control", "no-store");
-      if (!request.headers.origin || request.headers.origin !== config.origin && (confirm || request.headers.origin !== config.whenReset)) {
+      if (request.headers.origin !== config.origin) {
         return reply.code(403).send({ error: "invalid_origin" });
       }
       if (request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {

@@ -33,6 +33,6 @@
 | `/api/v2/claude-resets` | 事件列表及完整动作 `updates` |
 | MCP `get_claude_resets`（带站点前缀） | 同一 v2 投影的文本和结构化数据 |
 
-站点只通过 HTTP 读 v2，日历显式传 `timeZone=Asia/Shanghai`。Agent、MCP、飞书和 Webhook 共用动作投影及全部来源；监控 v1、旧站点数据和轮询接口删除，无兼容。详见[公共额度接口 v2](../../docs/reset-monitor-v2.md)。
+站点只通过 HTTP 读 v2，日历显式传 `timeZone=Asia/Shanghai`。Agent、MCP、飞书和公共通知 共用动作投影及全部来源；监控 v1、旧站点数据和轮询接口删除，无兼容。详见[公共额度接口 v2](../../docs/reset-monitor-v2.md)。
 
 全部读写限定 `monitor_id='claude'`，公开匿名，后台仅管理员。共享表转换先停旧写入、验证备份和指纹，转换前不启动新 worker，见[部署说明](../../docs/deploy.md#动作模型与-v2-切换)。开发与测试只使用独立测试库和本地假服务，不自动生产转换、真实调用、推送或部署。

@@ -1,3 +1,4 @@
+import { SITE } from "@aihot/site";
 import { platformLabel } from "./alert-types.ts";
 import { escapeHtml } from "./alert-http.ts";
 
@@ -5,10 +6,11 @@ import { escapeHtml } from "./alert-http.ts";
 export function emailConfirmationTemplate(input: { platforms: readonly string[]; url: string; origin: string }) {
   const names = input.platforms.map(platform => platformLabel(platform)).join(", ");
   const url = escapeHtml(input.url), origin = escapeHtml(input.origin), platforms = escapeHtml(names);
-  const subject = "Confirm your When Reset subscription";
+  const siteName = escapeHtml(SITE.name);
+  const subject = `Confirm your ${SITE.name} subscription`;
   const text = [
     "Confirm your subscription",
-    `You requested email updates for ${names} from When Reset.`,
+    `You requested email updates for ${names} from ${SITE.name}.`,
     "To finish subscribing, open the confirmation page and select Confirm subscriptions.",
     `Confirm subscription: ${input.url}`,
     "This link expires in 30 minutes.",
@@ -21,7 +23,7 @@ export function emailConfirmationTemplate(input: { platforms: readonly string[];
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>${subject}</title>
+  <title>${escapeHtml(subject)}</title>
   <style>@media only screen and (max-width:480px){.email-card{padding:24px 20px!important}.email-title{font-size:26px!important}}</style>
 </head>
 <body style="margin:0;padding:0;background-color:#FFFFFF;color:#2C261F;font-family:Arial,Helvetica,sans-serif;-webkit-text-size-adjust:100%">
@@ -31,7 +33,7 @@ export function emailConfirmationTemplate(input: { platforms: readonly string[];
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:560px">
         <tr><td class="email-card" bgcolor="#FFFFFF" style="padding:32px;border:2px solid #30281F;border-radius:14px;background-color:#FFFFFF">
           <h1 class="email-title" style="margin:0 0 20px;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-0.5px">Confirm your subscription</h1>
-          <p style="margin:0 0 16px;color:#574F42;font-size:15px;line-height:1.7">You requested email updates for <strong style="color:#2C261F">${platforms}</strong> from When Reset.</p>
+          <p style="margin:0 0 16px;color:#574F42;font-size:15px;line-height:1.7">You requested email updates for <strong style="color:#2C261F">${platforms}</strong> from ${siteName}.</p>
           <p style="margin:0 0 24px;color:#574F42;font-size:15px;line-height:1.7">To finish subscribing, open the confirmation page and select <strong style="color:#2C261F">Confirm subscriptions</strong>.</p>
           <table role="presentation" cellpadding="0" cellspacing="0" border="0">
             <tr><td align="center" bgcolor="#2C261F" style="border:2px solid #30281F;border-radius:8px;background-color:#2C261F;mso-padding-alt:14px 24px">
@@ -44,7 +46,7 @@ export function emailConfirmationTemplate(input: { platforms: readonly string[];
         </td></tr>
         <tr><td style="padding:20px 4px 0;color:#786E60;font-size:12px;line-height:1.7">
           <p style="margin:0 0 12px">If you did not request this subscription, no action is needed. Your subscriptions will stay as they are.</p>
-          <a href="${origin}" style="color:#786E60;text-decoration:underline">When Reset</a>
+          <a href="${origin}" style="color:#786E60;text-decoration:underline">${siteName}</a>
         </td></tr>
       </table>
     </td></tr>

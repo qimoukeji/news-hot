@@ -8,6 +8,7 @@ import { AlertProviderError, ensureResendBudget, requestAlertProvider, type Aler
 import { emailEventTemplate } from "./email-event-template.ts";
 import { telegramEventTemplate } from "./telegram-event-template.ts";
 import type { ResetAlert } from "./alert-types.ts";
+import type { ResetMonitorBackendDefinition } from "./context.ts";
 
 interface Delivery {
   channel: AlertChannel;
@@ -32,17 +33,19 @@ export async function enqueueAlert(db: Db, monitorId: string, alert: ResetAlert)
   return queued;
 }
 
-async function send(delivery: Delivery, request: AlertTransport): Promise<Result> {
+async function send(delivery: Delivery, definition: ResetMonitorBackendDefinition | undefined, request: AlertTransport): Promise<Result> {
   const { alert, channel, destination } = delivery;
   const config = readAlertConfig();
-  const site = config.whenReset;
-  if (!site || config.destination(alert.platform, channel) !== destination) return { status: "skipped", reason: "destination_changed" };
+  if (!config.origin || definition?.publicV2?.platform !== alert.platform || config.destination(alert.platform, channel) !== destination) {
+    return { status: "skipped", reason: "destination_changed" };
+  }
+  const page = new URL(definition.pagePath, config.origin);
   if (channel === "telegram") {
     const target = config.telegram(alert.platform)!;
     const token = target.token.split(":").map(encodeURIComponent).join(":");
     const result = z.object({ ok: z.literal(true), result: z.object({ message_id: z.number() }) }).parse(
       await request(`${telegramApiOrigin}/bot${token}/sendMessage`, { method: "POST", body: {
-        chat_id: target.id, ...telegramEventTemplate(alert, site),
+        chat_id: target.id, ...telegramEventTemplate(alert, page),
       } }));
     return { status: "sent", providerId: result.result.message_id };
   }
@@ -51,14 +54,14 @@ async function send(delivery: Delivery, request: AlertTransport): Promise<Result
   const receipt = await paidRequest({ service: "resend-broadcast", purpose: "reset_alert.broadcast",
     subject: alert.id, identity: { id: alert.id, destination } }, async () => {
     const result = await request("https://api.resend.com/broadcasts", { method: "POST", headers: { Authorization: `Bearer ${target.apiKey}` },
-      body: { segment_id: target.segmentId, topic_id: target.topicId, from: target.from, send: true, ...emailEventTemplate(alert, site) } });
+      body: { segment_id: target.segmentId, topic_id: target.topicId, from: target.from, send: true, ...emailEventTemplate(alert, page) } });
     return { response: z.object({ id: z.string().min(1) }).parse(result) };
   });
   await completeReceipt(sql, receipt.receiptId);
   return { status: "sent", providerId: z.object({ id: z.string() }).parse(receipt.response).id };
 }
 
-export async function sweepAlertDeliveries(request = requestAlertProvider) {
+export async function sweepAlertDeliveries(definitions: readonly ResetMonitorBackendDefinition[], request = requestAlertProvider) {
   // A stopped worker may have reached the provider. Settle expired claims without sending again.
   const lost = await sql`UPDATE monitor_state SET value=jsonb_build_object(
     'status','unknown','reason','worker_interrupted','id',value#>>'{alert,id}','channel',value->>'channel'),updated_at=now()
@@ -76,7 +79,7 @@ export async function sweepAlertDeliveries(request = requestAlertProvider) {
       WHERE monitor_id=${candidate.monitor_id} AND key=${candidate.key} AND value->>'status'='pending' RETURNING value`;
     if (!claimed) continue;
     let result: Result;
-    try { result = await send(claimed.value, request); }
+    try { result = await send(claimed.value, definitions.find(definition => definition.monitorId === candidate.monitor_id), request); }
     catch (error) {
       result = error instanceof BudgetExceededError ? { status: "failed", reason: "budget" }
         : error instanceof AlertProviderError ? { status: "failed", reason: `http_${error.status}` }

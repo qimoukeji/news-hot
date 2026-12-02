@@ -29,7 +29,7 @@ export function createAlertsServer(definitions: readonly ResetMonitorBackendDefi
     schedules: [
       { name: REVIEW_NOTIFICATION_JOB, cron: "* * * * *", retryLimit: 0, run: () => sendReviewNotifications(definitions) },
       { name: "reset-confirmations.check", cron: "* * * * *", retryLimit: 0, run: () => sweepConfirmationResults(definitions) },
-      { name: "reset-alerts.deliver", cron: "* * * * *", retryLimit: 0, run: () => sweepAlertDeliveries() },
+      { name: "reset-alerts.deliver", cron: "* * * * *", retryLimit: 0, run: () => sweepAlertDeliveries(definitions) },
     ],
   });
 }

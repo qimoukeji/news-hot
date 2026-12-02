@@ -32,6 +32,6 @@
 | `/api/v2/codex-resets` | 事件列表及完整动作 `updates` |
 | MCP `get_codex_resets`（带站点前缀） | 同一 v2 投影的文本和结构化数据 |
 
-站点通过 HTTP 读取 v2，日历显式传 `timeZone=Asia/Shanghai`；Agent、MCP、飞书和 Webhook 使用同一动作结构及全部来源。监控 v1、旧站点快照及轮询接口删除，无兼容模式。接口细则见[公共额度接口 v2](../../docs/reset-monitor-v2.md)。
+站点通过 HTTP 读取 v2，日历显式传 `timeZone=Asia/Shanghai`；Agent、MCP、飞书和公共通知 使用同一动作结构及全部来源。监控 v1、旧站点快照及轮询接口删除，无兼容模式。接口细则见[公共额度接口 v2](../../docs/reset-monitor-v2.md)。
 
 所有读写限定 `monitor_id='codex'`，后台仅管理员可用。共享数据结构转换必须先停旧写入、验证备份并按指纹应用，见[部署说明](../../docs/deploy.md#动作模型与-v2-切换)。新代码不能在未转换的旧业务记录上运行。开发与测试只使用本地假服务和独立测试库，不自动执行生产转换、真实调用、推送或部署。

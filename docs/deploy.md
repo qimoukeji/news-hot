@@ -32,8 +32,8 @@
 需要一台装了 Docker（带 Compose）的机器。云服务器建议至少 2 核、4 GB 内存，构建镜像时要用到。
 
 ```bash
-git clone https://github.com/KKKKhazix/AIHOT.git myhot
-cd myhot
+git clone --branch dev/codex https://github.com/qimoukeji/news-hot.git
+cd news-hot
 node scripts/init-env.ts --llm-key <你的模型 API Key>
 ```
 
@@ -53,7 +53,7 @@ RSS、分享链接、站点地图和 Agent Markdown 中的绝对链接都使用�
 docker compose up -d --build
 ```
 
-启动后打开 `http://服务器地址:3000`，后台在 `/admin`，用管理员密码登录。第一次启动会导入示范信源，一两分钟后开始出现内容；第一次导入的一百多条资料大约半小时处理完（每条都要预筛、评分、结构化、写标题摘要，再归组）。
+启动后打开 `http://服务器地址:3000`，后台在 `/admin`，用管理员密码登录。首次启动导入示范信源配置。本站定时任务以 `site/site.ts` 中的 `DEPLOYMENT.queues` 为准，额度监控的采集配置见[增量采集与运行](#增量采集与运行)。
 
 `docker compose` 会起五个容器：`db`（PostgreSQL 17）、`setup`（每次启动先跑数据库迁移和种子数据，然后退出）、`api`、`worker`（抓取、模型处理、定时任务）、`web`（网页）。`web` 只接收网站地址、API 地址等网页配置，通过 HTTP 读取 API；数据库、模型和管理员密钥，以及数据卷，只交给后端容器。
 
@@ -230,7 +230,7 @@ MCP 的 `subscriptions/listen` 现在立即返回 HTTP 404 和 JSON-RPC `-32601 
 下面的手动导出只包含数据库，不包含上述附件目录：
 
 ```bash
-docker compose exec -T db pg_dump -U aihot aihot | gzip > myhot-$(date +%F).sql.gz
+docker compose exec -T db pg_dump -U aihot aihot | gzip > news-hot-$(date +%F).sql.gz
 ```
 
 数据都在三个 Docker 卷里：`db`（数据库）、`data`（上传的图片、图片缓存、本地备份）、`caddy`（证书）。`docker compose down` 不会删除它们；`docker compose down -v` 会。
@@ -276,13 +276,13 @@ docker compose logs -f --tail 100 api worker web
 ```bash
 npm ci
 node scripts/init-env.ts --llm-key <你的模型 API Key>
-createdb myhot
+createdb news_hot
 ```
 
 在 `.env` 里加上：
 
 ```bash
-DATABASE_URL=postgres://你的用户名@127.0.0.1:5432/myhot
+DATABASE_URL=postgres://你的用户名@127.0.0.1:5432/news_hot
 API_BASE_URL=http://127.0.0.1:3001
 ```
 
@@ -382,7 +382,7 @@ Codex、Claude、Grok 和 Gemini 统一支持直接重置、重置卡和奖励�
 
 ### 影响范围契约切换
 
-事件 scope 只保留 type、note，总览移除 catalog；产品、套餐、额度周期和资格写在现有七语言摘要。事件与动作 time 必填且仅有 instant、range、deadline；仍使用 v2 路径和签名协议。数据切换在单一停写窗口执行。未完成转换前不得启动新 API 或 worker；切换前核验接收方版本，when-reset 的代码变更与发布分开。
+事件 scope 只保留 type、note，总览移除 catalog；产品、套餐、额度周期和资格写在现有七语言摘要。事件与动作 time 必填且仅有 instant、range、deadline。数据切换在单一停写窗口执行，转换完成后再启动新 API 和 worker。
 
 先在旧契约下只读盘点，命令只生成指定的新文件，不更改数据库、不调用模型或发送通知：
 
@@ -402,7 +402,7 @@ node --env-file=.env modules/reset-monitor/scripts/scope-cutover.ts --apply .dat
 
 工具在同一事务删除 scope 中的旧代码，写入已核对的范围、摘要和时间。历史纯日期按该日期 18:00 UTC；旧无时间预告使用发帖 UTC 日期 18:00；有来源的官方确认改用最早有效来源的发帖时刻；保留已保存的无来源精确确认。异常的有来源时间按清单回退到发帖日期 18:00 并标待处理。保留事件、动作、来源、付费回执、审计和已发通知。比较基线按新值重建并保留修订号，不产生历史 updated 或补发。未完成的旧格式投递需先核对，受影响的旧失败投递取消，保留原载荷供审计。
 
-隔离演练及两仓联调通过后再执行已授权的发布，并核对历史摘要、总览统计及新事件签名回调。回滚使用切换前的完整备份及对应旧代码一起恢复，不能只切回旧代码读取已清理的数据。执行数据修改、真实通知、推送和部署仍须分别获得授权。
+隔离演练通过后再执行已授权的发布，并核对历史摘要、总览统计及新事件通知。回滚时一并恢复切换前的完整备份和对应旧代码。执行数据修改、真实通知、推送和部署仍须分别获得授权。
 
 ## 离线重建重置监控
 
