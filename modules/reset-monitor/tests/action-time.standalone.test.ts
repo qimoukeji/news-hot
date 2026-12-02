@@ -21,6 +21,25 @@ test("an approximate forecast keeps the UTC result supplied by the model", () =>
   assert.deepEqual(recognizedActionTime({ ...announce, time }, post), { time, issue: null });
 });
 
+test("relative end of day uses the outer post date in the applicable zone", () => {
+  const excerpt = "Tomorrow, we reset again. It will be by EOD";
+  const claim = { ...announce, excerpt, timeExcerpt: "Tomorrow", time: { kind: "deadline", at: "2026-12-03T23:59:59Z" } };
+  const source = { text: excerpt, published_at: "2026-12-02T04:44:12Z" };
+  const quote = "Global reset tomorrow around 4pm PST.";
+  assert.deepEqual(recognizedActionTime(claim, source, [quote]),
+    { time: { kind: "deadline", at: "2026-12-03T07:59:59Z" }, issue: null });
+  assert.deepEqual(recognizedActionTime(claim, source), { time: claim.time, issue: null });
+  const utc = `${excerpt} UTC`;
+  assert.deepEqual(recognizedActionTime({ ...claim, excerpt: utc }, { ...source, text: utc }, [quote]),
+    { time: claim.time, issue: null });
+  assert.deepEqual(recognizedActionTime(claim, { ...source, published_at: "2026-07-02T04:44:12Z" }, ["Global reset tomorrow around 4pm PT."]),
+    { time: { kind: "deadline", at: "2026-07-03T06:59:59Z" }, issue: null });
+  const dated = "We reset by EOD December 5.";
+  const datedTime = { kind: "deadline", at: "2026-12-05T23:59:59Z" };
+  assert.deepEqual(recognizedActionTime({ ...claim, excerpt: dated, timeExcerpt: dated, time: datedTime }, { ...source, text: dated }),
+    { time: datedTime, issue: null });
+});
+
 test("structured ranges and deadlines keep their semantics while equivalent timestamps compare equal", () => {
   const time = { kind: "range", from: "2026-11-01T08:30:00Z", through: "2026-11-01T10:30:00Z" } as const;
   const source = { text: "US reset between 1:30am PDT and 2:30am PST.", published_at: "2026-10-31T18:00:00Z" };

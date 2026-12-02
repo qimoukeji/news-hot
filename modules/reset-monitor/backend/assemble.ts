@@ -3,7 +3,7 @@ import { sql, type Db } from "@aihot/backend/db";
 import { completeReceipt } from "@aihot/backend/providers/receipts";
 import { monitor, isAuthor } from "./context.ts";
 import { sourcePost, loadActionInput, saveAcceptedPost, markPostReview, markPostFailure, StalePostWork, lockActionRecords, rowVersion, type ActionDraft, type EventWrite } from "./action-store.ts";
-import { actionEvidence, quotedInPost, bankedRoundCounts, prospectiveConfirmation } from "./evidence.ts";
+import { actionEvidence, quotedInPost, bankedRoundCounts, explicitConfirmation, prospectiveConfirmation } from "./evidence.ts";
 export { quotedInPost } from "./evidence.ts";
 import { recognizedScope } from "./recognition-scope.ts";
 import { relatedContextEvents, uniqueContextEvent, uniqueRoundContextEvent } from "./context-association.ts";
@@ -104,6 +104,11 @@ async function applyRecognitionBody(postId: string, recognition: ActionRecogniti
   const text = post.text ?? "";
   const input = await loadActionInput(db);
   const context = postContext(post, input.posts);
+  const directContext = context.filter(source => source.id === post.quoted_post?.id || source.id === post.reply_to?.postId);
+  const deadlineContext = (kind: Proposition["kind"]) => directContext.filter(source =>
+    source.author.toLowerCase() === post.author.toLowerCase()
+    && input.actions.some(action => action.action === "announce" && action.sources.some(ref => ref.postId === source.id)
+      && input.events.some(event => event.id === action.event_id && event.type === kind))).map(source => source.text);
   const drafts: ActionDraft[] = [], localEvents = new Map<string, string>(sharedEvents), acceptedClaims: Proposition[] = [], events = new Map<string, EventWrite>();
   const missingReplyContext = needsReplyContext(post, context);
   const reasons: string[] = missingReplyContext ? ["回复缺少可核验的父帖或引用上下文"] : [];
@@ -224,16 +229,23 @@ async function applyRecognitionBody(postId: string, recognition: ActionRecogniti
       }
       claim.existingActionId = candidates[0]!.id;
     }
-    const prior = claim.existingActionId ? input.actions.find(action => action.id === claim.existingActionId)
+    const referenced = claim.existingActionId ? input.actions.find(action => action.id === claim.existingActionId) : undefined;
+    const completesAnnouncement = confirmation && referenced?.action === "announce" && referenced.event_id === eventId
+      && contextual?.id === eventId && linkedEvents?.length === 1
+      && referenced.sources.some(ref => directContext.some(source => source.id === ref.postId)) && explicitConfirmation(claim.excerpt, text);
+    const existingActionId = completesAnnouncement ? null : claim.existingActionId;
+    const confirmationId = completesAnnouncement && target ? reduceEvent(target, input)?.confirmationId : null;
+    const prior = existingActionId ? referenced : confirmationId ? input.actions.find(action => action.id === confirmationId)
       : target && confirmation ? currentUnsourcedConfirmation(target, input) : null;
-    if (claim.existingActionId) {
+    if (existingActionId) {
       const confirmationTimeCorrection = prior?.action === "confirm" && claim.action === "amend" && !claim.invalidatesEvent && claim.time != null;
       if (!prior || prior.event_id !== eventId || (!confirmationTimeCorrection && prior.action !== claim.action) || prior.invalidates_event !== claim.invalidatesEvent) {
         return rejectLink("重复事实没有匹配的已有动作");
       }
     }
     const action = prior?.action ?? claim.action;
-    const resolvedTime = recognizedActionTime({ ...claim, action }, { text, published_at: post.published_at });
+    const resolvedTime = recognizedActionTime({ ...claim, action }, { text, published_at: post.published_at },
+      action === "announce" ? deadlineContext(claim.kind) : []);
     if (action === "confirm" && confirmationNeedsReview(claim.excerpt, resolvedTime.time)) return "review";
     if (resolvedTime.issue) reasons.push(resolvedTime.issue);
     const time = resolvedTime.time;
@@ -285,7 +297,8 @@ async function applyRecognitionBody(postId: string, recognition: ActionRecogniti
     if (!paidBaseline || !claim.real || !monitor().eventKinds.includes(claim.kind)) continue;
 
     // Preserve a model action without attaching an unverified update to an existing event.
-    const { time, issue } = recognizedActionTime(claim, { text, published_at: post.published_at });
+    const { time, issue } = recognizedActionTime(claim, { text, published_at: post.published_at },
+      claim.action === "announce" ? deadlineContext(claim.kind) : []);
     if (confirmation && confirmationNeedsReview(claim.excerpt, time)) continue;
     if (reasons.length === before) reasons.push("模型识别动作的事实或关联需要复核");
     // Evidence for a specific prior action or cancellation cannot start a separate event.

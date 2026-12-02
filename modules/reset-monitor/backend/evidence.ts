@@ -52,6 +52,16 @@ const futureAction = /(?:\b(?:will|shall|going to|plans? to|scheduled to)\b|'ll)
 const scheduledAction = /\b(?:reset|grant|issuance|rollout)\b.*\b(?:(?:is|are|was|were|has been|have been) scheduled|(?:is|are|will be) (?:tomorrow|next (?:week|month)))\b|(?:将于|將於|即将|即將|计划|計劃|预计|預計|明天(?:会|會|将|將)).*(?:重置|发放|發放|恢复|恢復)/i;
 const completion = /\b(?:done|complete[ds]?|reset|restored|granted|issued|given|loaded|added|received|landed|available|propagated|banked)\b|已(?:完成|生效|重置|发放|發放|恢复|恢復)/i;
 
+/** A mismatched action ID can be repaired only for a literal completion statement. */
+export function explicitConfirmation(excerpt: string, post: string): boolean {
+  if (!excerpt.trim() || !quotedInPost(excerpt, post)) return false;
+  return (scopeText(post).match(/[^\r\n.!?;。！？；]+[.!?;。！？；]?/g) ?? []).some(sentence =>
+    !/[?？]/.test(sentence) && sentence.split(/\b(?:but|and)\b/i).some(clause =>
+      clause.trim() && quotedInPost(clause, excerpt)
+      && !/\b(?:not|never|if|unless|maybe|may|might|could|should|will|soon|tomorrow)\b|尚未|还未|還未|如果|可能/i.test(clause)
+      && /^\s*done\s*[.!。！]?\s*$|\b(?:all done|we just reset|(?:is|are|was|were|has been|have been) (?:now |fully |already )?(?:done|complete[ds]?|reset|restored|granted|issued|loaded|propagated))\b|已(?:完成|生效|重置|发放|發放|恢复|恢復)/i.test(clause)));
+}
+
 /** Check the source clause around a quote, including a future tense omitted by the model. */
 export function prospectiveConfirmation(excerpt: string, post: string): boolean {
   const clauses = scopeText(post).split(/[\r\n.!?;。！？；]+|\b(?:but|and)\b/i).filter(clause => clause.trim());

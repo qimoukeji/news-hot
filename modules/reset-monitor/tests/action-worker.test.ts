@@ -409,6 +409,55 @@ test("one post creates announce and confirm actions for one local event and disc
   assert.deepEqual(snapshot.events[0]!.time, bt(at)); assert.deepEqual(snapshot.announcedResetTime, null); assert.deepEqual(snapshot.resetTime, at);
 });
 
+for (const ambiguous of [false, true]) test(ambiguous
+  ? "the Codex forecast survives an ambiguous completion relationship"
+  : "the Codex completion and next-day forecast receipt saves two rounds with the quoted zone", async () => {
+  const originalText = "Global reset tomorrow around 4pm PST.";
+  const original = await addPost(codex, originalText, { id: "2127647342405054646", publishedAt: "2026-12-01T06:13:50Z" });
+  const originalClaim = claim(originalText, { action: "announce", time: bt("2026-12-02T00:00:00Z"), timeExcerpt: "tomorrow around 4pm PST" });
+  await inMonitor(codex, () => applyRecognition(original.id, recognition(originalText, original.modelReceiptId, [originalClaim])));
+  const [announcement] = (await inMonitor(codex, () => loadActionInput())).actions;
+  assert.ok(announcement);
+  let replyTo: { postId: string; author: string } | undefined;
+  if (ambiguous) {
+    const competing = await addPost(codex, "Another reset tomorrow around 5pm PST.", { publishedAt: "2026-12-01T07:00:00Z" });
+    await inMonitor(codex, () => applyRecognition(competing.id, recognition(competing.text, competing.modelReceiptId,
+      [claim(competing.text, { action: "announce", time: bt("2026-12-02T01:00:00Z"), timeExcerpt: "tomorrow around 5pm PST" })])));
+    replyTo = { postId: competing.id, author: "thsottiaux" };
+  }
+
+  const completed = "Took a while longer to propagate, but all done.";
+  const next = "Tomorrow, we reset again. Will just say that it will by by EOD and not a specific time to give a little more flexibility.";
+  const publishedAt = "2026-12-02T04:44:12.000Z";
+  const source = await addPost(codex, `${completed} ${next}`, { id: "2127987172976529572", publishedAt, replyTo,
+    quotedPost: { id: original.id, author: "thsottiaux", relation: "quote", text: originalText,
+      publishedAt: "2026-12-01T06:13:50Z", url: `https://x.com/thsottiaux/status/${original.id}` } });
+  answers.set(source.id, recognition(source.text, 0, [
+    claim(completed, { eventId: announcement.event_id, existingActionId: announcement.id, localEventKey: null, time: null }),
+    claim(next, { action: "announce", time: { kind: "deadline", at: "2026-12-03T23:59:59Z" }, timeExcerpt: "Tomorrow" }),
+  ]));
+  await inMonitor(codex, () => processPending());
+
+  const saved = await inMonitor(codex, () => sourcePost(source.id));
+  const snapshot = await inMonitor(codex, () => publicV2Snapshot());
+  const previous = snapshot.events.find(event => event.id === announcement.event_id)!;
+  assert.equal(previous.updates.find(update => update.action === "announce")?.id, announcement.id);
+  assert.deepEqual(snapshot.announcedResetTime, { kind: "deadline", at: "2026-12-03T07:59:59Z" });
+  assert.ok(snapshot.events.some(event => event.status === "announced" && event.updates[0]?.sources[0]?.postId === source.id));
+  if (ambiguous) {
+    assert.equal(saved?.processing_status, "needs_attention");
+    assert.match(saved?.review_reason ?? "", /上下文存在多个可能事件/);
+    assert.equal(previous.status, "announced");
+    assert.equal(previous.updates.some(update => update.action === "confirm"), false);
+  } else {
+    assert.equal(saved?.processing_status, "processed");
+    assert.equal(saved?.review_reason, null);
+    assert.equal(previous.status, "completed");
+    assert.deepEqual(previous.time, bt(publishedAt));
+    assert.equal(previous.updates.find(update => update.action === "confirm")?.sources[0]?.postId, source.id);
+  }
+});
+
 test("a repeated accepted action adds its source and does not overwrite accepted facts", async () => {
   const first = await addPost(codex, "We reset usage for Pilot users.");
   const initialScope = { type: "selected_users" as const, note: local("Pilot users") };
