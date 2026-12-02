@@ -74,10 +74,10 @@ async function initialize() {
   assert.deepEqual(await reconcileReviewNotificationSettings(), { enabled: true, cancelled: 0 });
   assert.ok((await budget())!.enabledAt);
 }
-async function enteredAt(id: string, at = now, definition = codex) {
-  const { episode } = (await notification(id, definition))!;
+async function enteredAt(id: string, at = now, definition = codex, episode?: string) {
+  const selected = episode ?? (await notification(id, definition))!.episode;
   await sql`UPDATE monitor_state SET value=jsonb_set(value,'{enteredAt}',${sql.json(new Date(at).toISOString())})
-    WHERE monitor_id=${definition.monitorId} AND key=${postPrefix(id) + episode}`;
+    WHERE monitor_id=${definition.monitorId} AND key=${postPrefix(id) + selected}`;
 }
 async function transition(hook: Hook, id: string, version: string, db?: Db) {
   if (hook === "review") return markPostReview(id, "需要人工核对", version, undefined, db);
@@ -421,7 +421,9 @@ for (const oldStatus of ["sent", "failed", "unknown"] as const) test(`a late ${o
         WHERE monitor_id='codex' AND id=${first.postId}`;
       assert.equal(await markPostFailure(first.postId, (await sourcePost(first.postId, db))!.version, undefined, db), true);
     });
-    await enteredAt(first.postId, now + 1);
+    const captured = (await notifications()).find(row => row.value.postId === first.postId && row.value.episode !== first.episode);
+    assert.ok(captured, "the transition captures a separate notification episode");
+    await enteredAt(first.postId, now + 1, codex, captured.value.episode);
     next = (await notification(first.postId))!;
     assert.notEqual(next.episode, first.episode); assert.equal(next.status, "pending");
     assert.equal(next.error, undefined); assert.equal(next.attemptedAt, undefined);
